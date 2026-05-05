@@ -1,0 +1,6 @@
+.env
+.env.*
+!.env.example
+config.js
+__pycache__/
+*.pyc
