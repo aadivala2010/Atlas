@@ -4,7 +4,7 @@ color 0B
 
 echo.
 echo  ================================================
-echo   J A R V I S  —  Starting Services
+echo   J A R V I S  -  Starting Services
 echo  ================================================
 echo.
 
@@ -39,7 +39,7 @@ curl -s -o nul -w "%%{http_code}" http://localhost:5000/docs 2>nul | findstr "20
 if not errorlevel 1 goto bridge_ready
 set /a tries+=1
 if %tries% lss 10 goto waitloop
-echo  [WARN] Bridge did not respond in 10s — continuing anyway.
+echo  [WARN] Bridge did not respond in 10s - continuing anyway.
 :bridge_ready
 echo  Bridge ready.
 
