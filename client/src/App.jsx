@@ -3,10 +3,9 @@ import Grainient from './components/Grainient/Grainient'
 import { SplineScene } from './components/ui/splite'
 import './App.css'
 
-const OPENROUTER_API_KEY = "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"
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-const MODEL = "poolside/laguna-m.1:free"
-const BRIDGE_URL = "http://localhost:5000/api/execute"
+const BRIDGE_BASE = import.meta.env.VITE_BRIDGE_URL || 'http://localhost:5000'
+const BRIDGE_URL = `${BRIDGE_BASE}/api/execute`
+const LLM_URL = `${BRIDGE_BASE}/api/llm`
 
 const MODE_INSTRUCTIONS = {
   general: "GENERAL MODE: Be balanced, concise, and broadly helpful.",
@@ -107,7 +106,6 @@ function App() {
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
   const MAX_TOOL_DEPTH = 6
-  const RETRYABLE_STATUS_CODES = new Set([429, 500, 503])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -134,32 +132,22 @@ function App() {
   const shouldUseToolsForText = (text) => {
     const value = (text || "").trim().toLowerCase()
     if (!value) return false
-    if (value.length <= 20 && /^(hi|hello|hey|yo|sup|what'?s up|hii+|hello jarvis|hey jarvis)$/.test(value)) return false
+    if (value.length <= 20 && /^(hi|hello|hey|yo|sup|what'?s up|hii+|hello (jarvis|atlas)|hey (jarvis|atlas))$/.test(value)) return false
     if (/^(thanks|thank you|ok|okay|cool|nice|great|good morning|good night)$/.test(value)) return false
-    return /(^\/f\b|^\/app\b|^\/web\b|^(open|launch|start|go to)\b|^(search|find|read|write|edit|delete|rename|move|copy|email|mail|clipboard|screenshot|volume|mute)\b|^(what is|who is|when is|tell me about|latest|current|today'?s|news|price|stock|score|weather)\b)/.test(value)
+    return true
   }
 
-  const callOpenRouter = async (requestBody, attempt = 0) => {
-    const res = await fetch(OPENROUTER_URL, {
+  const callLLM = async (requestBody) => {
+    const res = await fetch(LLM_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
-        'X-Title': 'Atlas'
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody)
     })
     if (res.ok) return res.json()
     const rawError = await res.text()
-    if (RETRYABLE_STATUS_CODES.has(res.status) && attempt < 1) {
-      const retryAfter = Number(res.headers.get('retry-after'))
-      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1800
-      await new Promise(resolve => setTimeout(resolve, delayMs))
-      return callOpenRouter(requestBody, attempt + 1)
-    }
-    if (res.status === 429) throw new Error("This model is rate limiting right now. Please wait a bit and try again.")
-    if (res.status === 503) throw new Error("The model is temporarily overloaded. Please try again in a moment.")
-    throw new Error(`API Error ${res.status}: ${rawError}`)
+    if (res.status === 429) throw new Error("Rate limited. Please wait a moment and try again.")
+    if (res.status === 503) throw new Error("Service temporarily unavailable. Try again shortly.")
+    throw new Error(`Error ${res.status}: ${rawError}`)
   }
 
   const processTurn = async (localHistory, depth = 0, useTools = true) => {
@@ -170,17 +158,15 @@ function App() {
     const systemWithDate = `${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}`
 
     const requestBody = {
-      model: MODEL,
-      messages: [{ role: 'system', content: systemWithDate }, ...localHistory],
+      system: systemWithDate,
+      messages: localHistory,
+      tools: openRouterTools,
+      use_tools: useTools,
       temperature: 0.2,
       max_tokens: useTools ? 1024 : 512
     }
-    if (useTools) {
-      requestBody.tools = openRouterTools
-      requestBody.tool_choice = "auto"
-    }
-    const data = await callOpenRouter(requestBody)
-    const message = data.choices?.[0]?.message
+    const data = await callLLM(requestBody)
+    const message = data.message
     if (!message) throw new Error("No response from the model.")
     const newHistory = [...localHistory, message]
 
@@ -193,7 +179,7 @@ function App() {
         let toolResult
         try { toolResult = await callBridge(name, args) }
         catch (e) { toolResult = `Error executing ${name}: ${e.message}` }
-        newHistory.push({ role: 'tool', tool_call_id: call.id, content: String(toolResult) })
+        newHistory.push({ role: 'tool', tool_call_id: call.id, name, content: String(toolResult) })
       }
       return processTurn(newHistory, depth + 1, true)
     }

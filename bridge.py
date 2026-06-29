@@ -3,13 +3,13 @@ ATLAS Bridge v2.0 - Final Version
 Full PC Control, Better File/Folder Finding
 """
 
-import os, subprocess, smtplib, imaplib, email, glob, shutil, re, base64, json
+import os, subprocess, smtplib, imaplib, email, glob, shutil, re, base64, json, time
 import requests
 from pathlib import Path
 from email.mime.text import MIMEText
 from urllib.parse import quote, urlparse, parse_qs
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -97,9 +97,9 @@ def is_safe_path(path):
     return True
 
 def resolve_path(path):
-    if not path.startswith("C:") and not path.startswith("\\\\"):
-        return os.path.join(HOME_BASE, path)
-    return path
+    if os.path.isabs(path):
+        return path
+    return os.path.join(HOME_BASE, path)
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI()
@@ -108,6 +108,110 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 class CommandRequest(BaseModel):
     action: str
     data: dict
+
+# ── Gemini LLM proxy ──────────────────────────────────────────────────────────
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent"
+
+class LLMRequest(BaseModel):
+    system: str = ""
+    messages: list = []
+    tools: list = []
+    use_tools: bool = True
+    temperature: float = 0.2
+    max_tokens: int = 1024
+
+def _openai_tools_to_gemini(tools):
+    decls = []
+    for t in tools:
+        f = t.get("function", {})
+        decls.append({
+            "name": f["name"],
+            "description": f.get("description", ""),
+            "parameters": f.get("parameters", {}),
+        })
+    return [{"function_declarations": decls}]
+
+def _openai_msgs_to_gemini(messages):
+    contents = []
+    i = 0
+    while i < len(messages):
+        msg = messages[i]
+        role = msg.get("role")
+        if role == "user":
+            contents.append({"role": "user", "parts": [{"text": msg.get("content", "")}]})
+        elif role == "assistant":
+            parts = []
+            if msg.get("content"):
+                parts.append({"text": msg["content"]})
+            for tc in (msg.get("tool_calls") or []):
+                raw_args = tc.get("function", {}).get("arguments", "{}")
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                parts.append({"functionCall": {"name": tc["function"]["name"], "args": args}})
+            if parts:
+                contents.append({"role": "model", "parts": parts})
+        elif role == "tool":
+            tool_parts = []
+            while i < len(messages) and messages[i].get("role") == "tool":
+                t = messages[i]
+                tool_parts.append({
+                    "functionResponse": {
+                        "name": t.get("name", ""),
+                        "response": {"result": t.get("content", "")},
+                    }
+                })
+                i += 1
+            contents.append({"role": "user", "parts": tool_parts})
+            continue
+        i += 1
+    return contents
+
+def _gemini_to_message(gemini_resp):
+    candidate = gemini_resp.get("candidates", [{}])[0]
+    parts = candidate.get("content", {}).get("parts", [])
+    texts, tool_calls = [], []
+    for idx, part in enumerate(parts):
+        if "text" in part:
+            texts.append(part["text"])
+        elif "functionCall" in part:
+            fc = part["functionCall"]
+            tool_calls.append({
+                "id": f"call_{idx}",
+                "type": "function",
+                "function": {"name": fc["name"], "arguments": json.dumps(fc.get("args", {}))},
+            })
+    return {
+        "role": "assistant",
+        "content": "".join(texts).strip() or None,
+        "tool_calls": tool_calls or None,
+    }
+
+@app.post("/api/llm")
+async def proxy_llm(req: LLMRequest):
+    if not GEMINI_API_KEY:
+        raise HTTPException(status_code=500, detail="GEMINI_API_KEY not set in .env")
+    body = {
+        "system_instruction": {"parts": [{"text": req.system}]},
+        "contents": _openai_msgs_to_gemini(req.messages),
+        "generation_config": {"temperature": req.temperature, "maxOutputTokens": req.max_tokens},
+    }
+    if req.use_tools and req.tools:
+        body["tools"] = _openai_tools_to_gemini(req.tools)
+        body["tool_config"] = {"function_calling_config": {"mode": "AUTO"}}
+    url = f"{_GEMINI_URL}?key={GEMINI_API_KEY}"
+    for attempt in range(2):
+        try:
+            resp = requests.post(url, json=body, timeout=60)
+            if resp.status_code == 200:
+                return {"message": _gemini_to_message(resp.json())}
+            if resp.status_code in (429, 500, 503) and attempt == 0:
+                time.sleep(1.8)
+                continue
+            raise HTTPException(status_code=resp.status_code, detail=resp.text[:400])
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=str(e))
 
 @app.post("/api/execute")
 async def execute_action(req: CommandRequest):
@@ -535,7 +639,7 @@ async def execute_action(req: CommandRequest):
         elif action == "system_control":
             ctrl = data.get("control", "")
             if ctrl == "screenshot":
-                dest = os.path.join(str(Path.home()), "Downloads", "jarvis_screenshot.png")
+                dest = os.path.join(str(Path.home()), "Downloads", "atlas_screenshot.png")
                 pyautogui.screenshot(dest)
                 return {"status": "success", "message": f"Screenshot saved to Downloads"}
             elif ctrl == "volume_up":
@@ -848,7 +952,7 @@ async def execute_action(req: CommandRequest):
         elif action == "notification":
             if not HAS_TOAST:
                 return {"status": "error", "message": "win10toast not installed. Run: pip install win10toast"}
-            title = data.get("title", "Jarvis")
+            title = data.get("title", "Atlas")
             message = data.get("message", "")
             duration = data.get("duration", 5)
             try:
@@ -861,7 +965,7 @@ async def execute_action(req: CommandRequest):
         # ── 24. OCR SCREEN ───────────────────────────────────────────────────
         elif action == "ocr_screen":
             if not HAS_OCR:
-                return {"status": "error", "message": "pytesseract not installed. Run: pip install pytesseract pytesseract"}
+                return {"status": "error", "message": "pytesseract not installed. Run: pip install pytesseract pillow"}
             x = data.get("x", 0)
             y = data.get("y", 0)
             w = data.get("width", -1)
