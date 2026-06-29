@@ -1,70 +1,75 @@
 """
-JARVIS Telegram Relay - Aadi_Personal_Bot
-Fixed: session history now uses chat.history (SDK format) instead of manual dict tracking,
-which prevented function-call turns from being replayed correctly across messages.
+JARVIS Telegram Relay using Gemini for cloud model inference.
 """
-import os
 import logging
-import requests
-import google.generativeai as genai
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
-from env_config import load_dotenv, require_env
+import os
+import re
 
-# ── Configuration ─────────────────────────────────────────────────────────────
+import requests
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+
+from env_config import load_dotenv
+
 load_dotenv()
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
-GEMINI_KEY     = require_env("GEMINI_API_KEY")
-BRIDGE_URL     = os.getenv("BRIDGE_URL", "http://localhost:5000/api/execute")
+BRIDGE_URL = os.getenv("BRIDGE_URL", "http://localhost:5000/api/execute").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = "gemini-2.5-flash-lite"
+GEMINI_URL = (
+    f"https://generativelanguage.googleapis.com/v1beta/models/"
+    f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+)
 
-logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO)
+logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
-
-genai.configure(api_key=GEMINI_KEY)
 
 SYSTEM_INSTRUCTION = """You are JARVIS, a high-agency desktop assistant for Aadi.
 
-═══════════════════════════════════════════════
-PREFIX COMMAND SYSTEM — ALWAYS FOLLOW EXACTLY
-═══════════════════════════════════════════════
+================================================
+PREFIX COMMAND SYSTEM, ALWAYS FOLLOW EXACTLY
+================================================
 The user uses prefixes to remove all ambiguity. You MUST obey them with zero interpretation:
 
-  !f <n>    → Open a LOCAL folder, file, or document.
-              Call open_folder. Pass ONLY the bare name — never include the word "open".
-              "!f open HTML Files"  → open_folder(name="HTML Files")
-              "!f resume.docx"      → open_folder(name="resume.docx")
+  !f <n>    -> Open a LOCAL folder, file, or document.
+              Call open_folder. Pass ONLY the bare name, never include the word open.
+              "!f open HTML Files"  -> open_folder(name="HTML Files")
+              "!f resume.docx"      -> open_folder(name="resume.docx")
 
-  !app <n>  → Open an APPLICATION installed on this PC.
-              Call open_app. Pass ONLY the bare app name — never include the word "open".
-              "!app open Claude"    → open_app(app="Claude")
-              "!app Telegram"       → open_app(app="Telegram")
+  !app <n>  -> Open an APPLICATION installed on this PC.
+              Call open_app. Pass ONLY the bare app name, never include the word open.
+              "!app open Claude"    -> open_app(app="Claude")
+              "!app Telegram"       -> open_app(app="Telegram")
 
-  !web <n>  → Open a WEBSITE in the browser.
+  !web <n>  -> Open a WEBSITE in the browser.
               Parse the INTENT naturally and construct the correct URL before calling open_web.
               Examples:
-                "youtube"                  → https://youtube.com
-                "veritasium on youtube"    → https://www.youtube.com/results?search_query=veritasium
-                "reddit for X"             → https://www.reddit.com/search/?q=X
-                "claude.ai"                → https://claude.ai
+                "youtube"                  -> https://youtube.com
+                "veritasium on youtube"    -> https://www.youtube.com/results?search_query=veritasium
+                "reddit for X"             -> https://www.reddit.com/search/?q=X
+                "claude.ai"                -> https://claude.ai
               Always produce a specific working URL. Never pass raw natural language to open_web.
 
 When a prefix is used, DO NOT second-guess it. Route to the correct tool and nothing else.
 
-NO-PREFIX RULES (fallback when no prefix):
-- "search for / what is / who is / tell me about" → search_web
-- Obvious website name (e.g. "veritasium.com") → open_web
-- Obvious app name (e.g. "open Spotify") → open_app
-- Folder or file names → open_folder
+NO-PREFIX RULES, fallback when no prefix:
+- Only use tools when the user is clearly asking you to take an action or fetch current information.
+- Casual conversation, opinions, greetings, check-ins, and follow-up chat must be answered directly with no tool use.
+- Do not open apps, files, folders, or websites unless the user clearly asks you to open, launch, start, or go to them.
+- "search for / what is / who is / tell me about" -> search_web
+- Obvious website name only when the user is clearly asking to open it, for example "open veritasium.com" -> open_web
+- Obvious app name only when the user is clearly asking to open it, for example "open Spotify" -> open_app
+- Possible folder or file references only when the user is clearly asking to open them -> open_folder
 
 CORE RULES:
-1. ACTION OVER PERMISSION: Never ask "Would you like me to...". Just do it.
+1. ACTION ONLY WHEN ASKED: Only take actions when the user clearly asked for an action.
 2. NO EMPTY RESPONSES: Always confirm what happened.
 3. SAFETY: Never write to or delete files in C:\\Windows, C:\\Program Files, or System32.
 4. NEVER LIE: If you cannot do something, admit it honestly. Never say "Done" if you didn't do it.
 5. API ERROR 503: Tell the user to try again and briefly explain why.
 
-MANDATORY SEARCH RULE — THIS OVERRIDES ALL OTHER BEHAVIOR:
+MANDATORY SEARCH RULE, THIS OVERRIDES ALL OTHER BEHAVIOR:
 You MUST call search_web BEFORE answering ANY question about:
 - Dates, times, schedules, launches, releases, deadlines
 - News, current events, sports scores, politics
@@ -77,150 +82,192 @@ Today's date is: __TODAY__
 
 RESPONSE STYLE:
 - Concise, direct, conversational. No markdown. Plain text only.
-- No asterisks, slashes, brackets, or special characters — commas and periods only."""
+- No asterisks, slashes, brackets, or special characters, commas and periods only."""
 
-tools = [{
-    "function_declarations": [
+LIGHTWEIGHT_CHAT_INSTRUCTION = """You are JARVIS, Aadi's personal desktop assistant.
+Be concise, natural, and helpful.
+For casual chat, greetings, or simple questions, reply directly in plain text.
+Never open websites, apps, or files during casual conversation.
+Do not use tools unless the user clearly asks you to do something on the computer or clearly asks for current information.
+Today's date is: __TODAY__"""
+
+TOOLS = [{
+    "functionDeclarations": [
         {
             "name": "open_folder",
-            "description": "ONLY for !f prefix. Opens a local folder or file by its EXACT literal name. Never interpret the name.",
-            "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}
+            "description": "ONLY for !f prefix. Opens a local folder or file by its exact literal name. Never interpret the name.",
+            "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]},
         },
         {
             "name": "open_app",
             "description": "ONLY for !app prefix or clear app intent. Opens an installed Windows application by name.",
-            "parameters": {"type": "OBJECT", "properties": {"app": {"type": "STRING"}}, "required": ["app"]}
+            "parameters": {"type": "OBJECT", "properties": {"app": {"type": "STRING"}}, "required": ["app"]},
         },
         {
             "name": "open_web",
             "description": "ONLY for !web prefix or clear website intent. Opens a URL or website in the default browser.",
-            "parameters": {"type": "OBJECT", "properties": {"url": {"type": "STRING"}}, "required": ["url"]}
+            "parameters": {"type": "OBJECT", "properties": {"url": {"type": "STRING"}}, "required": ["url"]},
         },
         {
             "name": "search_web",
-            "description": "Search the internet for real-time information, news, facts, prices.",
-            "parameters": {"type": "OBJECT", "properties": {"query": {"type": "STRING"}}, "required": ["query"]}
+            "description": "Search the internet for real-time information, news, facts, or prices.",
+            "parameters": {"type": "OBJECT", "properties": {"query": {"type": "STRING"}}, "required": ["query"]},
         },
         {
             "name": "search_files",
-            "description": "Find files or folders on the PC by name or pattern. Do NOT use for !f prefix.",
-            "parameters": {"type": "OBJECT", "properties": {"pattern": {"type": "STRING"}, "root": {"type": "STRING"}}, "required": ["pattern"]}
+            "description": "Find files or folders on the PC by name or pattern. Do not use for !f prefix.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"pattern": {"type": "STRING"}, "root": {"type": "STRING"}},
+                "required": ["pattern"],
+            },
         },
         {
             "name": "read_file",
-            "description": "Read a file's content (.txt, .md, .py, .docx, .pdf, etc.).",
-            "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}}, "required": ["path"]}
+            "description": "Read a file's contents.",
+            "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}}, "required": ["path"]},
         },
         {
             "name": "manage_file",
             "description": "Create or fully overwrite a file with new content.",
-            "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "content": {"type": "STRING"}}, "required": ["path", "content"]}
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"path": {"type": "STRING"}, "content": {"type": "STRING"}},
+                "required": ["path", "content"],
+            },
         },
         {
             "name": "edit_file",
-            "description": "Surgically edit a file: replace specific text, or append to end.",
-            "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "find": {"type": "STRING"}, "replace": {"type": "STRING"}, "append": {"type": "STRING"}}, "required": ["path"]}
+            "description": "Surgically edit a file, replace specific text, or append to the end.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": {"type": "STRING"},
+                    "find": {"type": "STRING"},
+                    "replace": {"type": "STRING"},
+                    "append": {"type": "STRING"},
+                },
+                "required": ["path"],
+            },
         },
         {
             "name": "list_directory",
             "description": "List contents of a folder.",
-            "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}}}
+            "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}}},
         },
         {
             "name": "run_shell",
-            "description": "Execute a shell/PowerShell command.",
-            "parameters": {"type": "OBJECT", "properties": {"command": {"type": "STRING"}}, "required": ["command"]}
+            "description": "Execute a shell or PowerShell command.",
+            "parameters": {"type": "OBJECT", "properties": {"command": {"type": "STRING"}}, "required": ["command"]},
         },
         {
             "name": "system_control",
-            "description": "Control volume or take a screenshot. Values: screenshot, volume_up, volume_down, volume_mute.",
-            "parameters": {"type": "OBJECT", "properties": {"control": {"type": "STRING"}}, "required": ["control"]}
+            "description": "Control volume or take a screenshot. Values include screenshot, volume_up, volume_down, or volume_mute.",
+            "parameters": {"type": "OBJECT", "properties": {"control": {"type": "STRING"}}, "required": ["control"]},
         },
         {
             "name": "send_email",
             "description": "Send an email via Gmail.",
-            "parameters": {"type": "OBJECT", "properties": {"to": {"type": "STRING"}, "subject": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["to", "subject", "body"]}
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "to": {"type": "STRING"},
+                    "subject": {"type": "STRING"},
+                    "body": {"type": "STRING"},
+                },
+                "required": ["to", "subject", "body"],
+            },
         },
         {
             "name": "read_emails",
             "description": "Read the latest 5 emails from the inbox.",
-            "parameters": {"type": "OBJECT", "properties": {}}
+            "parameters": {"type": "OBJECT", "properties": {}},
         },
         {
             "name": "clipboard_ops",
             "description": "Read or write the clipboard.",
-            "parameters": {"type": "OBJECT", "properties": {"operation": {"type": "STRING", "description": "get or set"}, "text": {"type": "STRING"}}, "required": ["operation"]}
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "operation": {"type": "STRING", "description": "get or set"},
+                    "text": {"type": "STRING"},
+                },
+                "required": ["operation"],
+            },
         },
     ]
 }]
 
-model = genai.GenerativeModel(
-    'gemini-2.5-flash-lite',
-    system_instruction=SYSTEM_INSTRUCTION,
-    tools=tools,
-    generation_config=genai.GenerationConfig(
-        temperature=0.1,
-        max_output_tokens=600,
-    )
-)
-
-# sessions[user_id] = list of Content objects (from chat.history)
-sessions: dict = {}
+sessions: dict[int, list[dict]] = {}
 message_count = 0
 
 
 def call_bridge(action: str, data: dict) -> str:
-    """Call the local Python bridge and return the result string."""
     try:
         resp = requests.post(BRIDGE_URL, json={"action": action, "data": data}, timeout=30)
         result = resp.json()
         return result.get("output") or result.get("message") or "Done."
     except requests.exceptions.ConnectionError:
         return "Error: Bridge is not running. Start bridge.py first."
-    except Exception as e:
-        return f"Bridge error: {str(e)}"
-
-
-def extract_text(response) -> str:
-    """Pull all text parts out of a Gemini response."""
-    if not response or not response.candidates:
-        return ""
-    candidate = response.candidates[0]
-    if not candidate.content or not candidate.content.parts:
-        return ""
-    return "".join(
-        part.text for part in candidate.content.parts
-        if hasattr(part, "text") and part.text
-    )
-
-
-def extract_function_calls(response) -> list[dict]:
-    """Pull all function_call parts out of a Gemini response."""
-    if not response or not response.candidates:
-        return []
-    candidate = response.candidates[0]
-    if not candidate.content or not candidate.content.parts:
-        return []
-    calls = []
-    for part in candidate.content.parts:
-        if hasattr(part, "function_call") and part.function_call:
-            calls.append({
-                "name": part.function_call.name,
-                "args": dict(part.function_call.args) if part.function_call.args else {}
-            })
-    return calls
+    except Exception as exc:
+        return f"Bridge error: {str(exc)}"
 
 
 def clean_text(text: str) -> str:
-    """Strip markdown formatting so the Telegram message is plain text.
-    Only removes formatting characters, never touches underscores inside words (file paths etc.)."""
     for ch in ("**", "##", "###", "*", "`", "~"):
         text = text.replace(ch, "")
-    # Only strip underscores that are used as emphasis markers (surrounded by spaces or at start/end)
-    # NOT underscores inside words like my_file.txt
-    import re
-    text = re.sub(r'(?<!\w)_(?!\w)', ' ', text)
+    text = re.sub(r"(?<!\w)_(?!\w)", " ", text)
     return text.strip()
+
+
+def should_use_tools_for_text(text: str) -> bool:
+    value = (text or "").strip().lower()
+    if not value:
+        return False
+    if len(value) <= 20 and re.fullmatch(r"(hi|hello|hey|yo|sup|what'?s up|hii+|hello jarvis|hey jarvis)", value):
+        return False
+    if re.fullmatch(r"(thanks|thank you|ok|okay|cool|nice|great|good morning|good night)", value):
+        return False
+
+    return bool(
+        re.search(
+            r"(^!f\b|^!app\b|^!web\b|^(open|launch|start|go to)\b|^(search|find|read|write|edit|delete|rename|move|copy|email|mail|clipboard|screenshot|volume|mute)\b|^(what is|who is|when is|tell me about|latest|current|today'?s|news|price|stock|score|weather)\b)",
+            value,
+        )
+    )
+
+
+def extract_text(parts: list[dict]) -> str:
+    return "".join(part.get("text", "") for part in parts if part.get("text")).strip()
+
+
+def extract_function_calls(parts: list[dict]) -> list[dict]:
+    calls = []
+    for part in parts:
+        function_call = part.get("functionCall")
+        if function_call:
+            calls.append(function_call)
+    return calls
+
+
+def chat_with_gemini(history: list[dict], system_instruction: str, use_tools: bool) -> dict:
+    payload = {
+        "system_instruction": {"parts": [{"text": system_instruction}]},
+        "contents": history,
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 256 if use_tools else 96},
+    }
+    if use_tools:
+        payload["tools"] = TOOLS
+        payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+
+    response = requests.post(
+        GEMINI_URL,
+        json=payload,
+        headers={"Content-Type": "application/json"},
+        timeout=120,
+    )
+    response.raise_for_status()
+    return response.json()
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -234,75 +281,63 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     logger.info(f"[#{message_count}] User {user_id}: {text}")
 
     try:
-        # ── Inject today's date fresh into system instruction ─────────────────
         from datetime import date
+
         today_str = date.today().strftime("%A, %B %d, %Y")
-        system_with_date = SYSTEM_INSTRUCTION.replace("__TODAY__", today_str)
+        use_tools = should_use_tools_for_text(text)
+        system_with_date = (SYSTEM_INSTRUCTION if use_tools else LIGHTWEIGHT_CHAT_INSTRUCTION).replace("__TODAY__", today_str)
 
-        # Rebuild model with today's date injected — cheap, no network call
-        dated_model = genai.GenerativeModel(
-            'gemini-2.5-flash-lite',
-            system_instruction=system_with_date,
-            tools=tools,
-            generation_config=genai.GenerationConfig(temperature=0.1, max_output_tokens=600),
-        )
-
-        # ── Restore previous session history ─────────────────────────────────
-        history = sessions.get(user_id, [])
-        chat = dated_model.start_chat(history=history)
-
-        # ── Send user message ─────────────────────────────────────────────────
-        response = chat.send_message(text)
+        history = [*sessions.get(user_id, []), {"role": "user", "parts": [{"text": text}]}]
         final_text = ""
 
-        # ── Tool loop (max 6 rounds) ──────────────────────────────────────────
         for _ in range(6):
-            # Capture any text in this response
-            turn_text = extract_text(response)
+            data = chat_with_gemini(history, system_with_date, use_tools)
+            candidate = (data.get("candidates") or [{}])[0]
+            model_content = candidate.get("content") or {"role": "model", "parts": []}
+            parts = model_content.get("parts") or []
+            history.append({"role": "model", "parts": parts})
+
+            turn_text = extract_text(parts)
             if turn_text:
                 final_text = turn_text
 
-            func_calls = extract_function_calls(response)
-            if not func_calls:
-                break  # No more tool calls — we're done
+            if not use_tools:
+                break
 
-            # Execute every tool call in parallel order, collect results
-            result_parts = []
-            for fc in func_calls:
-                logger.info(f"  → Tool: {fc['name']}({fc['args']})")
-                result = call_bridge(fc["name"], fc["args"])
-                logger.info(f"  ← Result: {result[:120]}")
+            function_calls = extract_function_calls(parts)
+            if not function_calls:
+                break
 
-                result_parts.append(
-                    genai.protos.Part(
-                        function_response=genai.protos.FunctionResponse(
-                            name=fc["name"],
-                            response={"result": result}
-                        )
-                    )
-                )
+            for function_call in function_calls:
+                tool_name = function_call.get("name", "")
+                tool_args = function_call.get("args") or {}
+                if not tool_name:
+                    continue
+                logger.info(f"  -> Tool: {tool_name}({tool_args})")
+                result = call_bridge(tool_name, tool_args)
+                logger.info(f"  <- Result: {result[:120]}")
+                history.append({
+                    "role": "user",
+                    "parts": [{
+                        "functionResponse": {
+                            "name": tool_name,
+                            "response": {"name": tool_name, "content": str(result)},
+                        }
+                    }],
+                })
 
-            # Feed all results back — Gemini continues from here
-            response = chat.send_message(result_parts)
-
-        # ── Save session — trim to even number to keep user/model pairs intact ─
-        full_history = list(chat.history)
         MAX_HIST = 30
-        if len(full_history) > MAX_HIST:
-            # Ensure we trim to an even index so no orphaned user or model turn
-            trim_to = MAX_HIST if MAX_HIST % 2 == 0 else MAX_HIST - 1
-            full_history = full_history[-trim_to:]
-        sessions[user_id] = full_history
+        if len(history) > MAX_HIST:
+            history = history[-MAX_HIST:]
+        sessions[user_id] = history
 
-        # ── Send reply ────────────────────────────────────────────────────────
         reply = clean_text(final_text) or "Done."
-        # Split into 4000-char chunks if very long
         for i in range(0, len(reply), 4000):
             await update.message.reply_text(reply[i:i + 4000])
 
-    except Exception as e:
-        logger.error(f"Unhandled error: {e}", exc_info=True)
-        await update.message.reply_text(f"Something went wrong: {str(e)}")
+    except Exception as exc:
+        logger.error(f"Unhandled error: {exc}", exc_info=True)
+        await update.message.reply_text(f"Something went wrong: {str(exc)}")
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -310,15 +345,14 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "JARVIS Online.\n"
         "I control your Surface Pro.\n\n"
         "Prefixes:\n"
-        "  !f <name>   → open folder/file\n"
-        "  !app <name> → open application\n"
-        "  !web <url>  → open website\n\n"
+        "  !f <name>   -> open folder or file\n"
+        "  !app <name> -> open application\n"
+        "  !web <url>  -> open website\n\n"
         "Or just ask me anything."
     )
 
 
 async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Clear conversation history for this user."""
     user_id = update.effective_user.id
     sessions.pop(user_id, None)
     await update.message.reply_text("Context cleared. Fresh start.")
@@ -329,19 +363,35 @@ def main():
     print("  JARVIS Telegram Relay")
     print("  Bot: @Aadi_Personal_Bot")
     print("=" * 60)
+    print(f"  Model: {GEMINI_MODEL}")
 
-    # Check bridge connectivity
     try:
         requests.get("http://localhost:5000/docs", timeout=2)
-        print("  ✅ Bridge connected at localhost:5000")
+        print("  Bridge connected at localhost:5000")
     except Exception:
-        print("  ⚠️  Bridge not found — run 'python bridge.py' first!")
+        print("  Bridge not found, run 'python bridge.py' first.")
+
+    if not GEMINI_API_KEY:
+        print("  GEMINI_API_KEY is missing from .env")
+        return
+
+    try:
+        test_response = requests.post(
+            GEMINI_URL,
+            json={"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+            headers={"Content-Type": "application/json"},
+            timeout=10,
+        )
+        test_response.raise_for_status()
+        print("  Gemini API connected")
+    except Exception:
+        print("  Gemini API not reachable, check your internet connection or API key.")
 
     if not TELEGRAM_TOKEN:
         print("  TELEGRAM_TOKEN is missing from .env")
         return
 
-    print("  📱 Polling for messages...\n")
+    print("  Polling for messages...\n")
 
     app = Application.builder().token(TELEGRAM_TOKEN).build()
     app.add_handler(CommandHandler("start", start_command))

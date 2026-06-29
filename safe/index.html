@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>Agent Jarvis</title>
+  <title>Agent Atlas</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600&family=JetBrains+Mono:wght@300;400;500&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500&display=swap" rel="stylesheet">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -600,7 +600,7 @@
         </button>
         <div id="messages">
           <div class="msg ai">
-            <div class="msg-meta"><span class="msg-who">Jarvis</span></div>
+            <div class="msg-meta"><span class="msg-who">Atlas</span></div>
             <div class="msg-bubble">Your personal agent is operational. How can I help?</div>
           </div>
         </div>
@@ -648,7 +648,7 @@
         <div class="theme-dot"        data-t="red"   onclick="setTheme('red')"></div>
         <div class="theme-dot"        data-t="pink"  onclick="setTheme('pink')"></div>
       </div>
-      <div class="agent-tag">Agent Jarvis</div>
+      <div class="agent-tag">Agent Atlas</div>
     </div>
   </div>
 </div>
@@ -667,12 +667,12 @@
   let availableVoices = [];
   let currentUtterance = null;
 
-  const JARVIS_CONFIG = window.JARVIS_CONFIG || {};
-  const API_KEY = JARVIS_CONFIG.GEMINI_API_KEY || '';
+  const ATLAS_CONFIG = window.JARVIS_CONFIG || {};
+  const API_KEY = ATLAS_CONFIG.GEMINI_API_KEY || '';
   const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${API_KEY}`;
-  const BRIDGE_URL = JARVIS_CONFIG.BRIDGE_URL || "http://localhost:5000/api/execute";
+  const BRIDGE_URL = ATLAS_CONFIG.BRIDGE_URL || "http://localhost:5000/api/execute";
 
-  const SYSTEM_INSTRUCTION = `You are JARVIS, a high-agency desktop assistant for Aadi.
+  const SYSTEM_INSTRUCTION = `You are ATLAS, a high-agency desktop assistant for Aadi.
 
 PREFIX COMMAND SYSTEM — ALWAYS FOLLOW EXACTLY
 The user uses prefixes to remove all ambiguity. You MUST obey them with zero interpretation:
@@ -938,13 +938,13 @@ TOOLS:
     const msgs = document.getElementById('messages');
     const div = document.createElement('div'); div.className = 'msg ' + who;
     const safeContent = who === 'user' ? sanitizeHTML(content) : content;
-    div.innerHTML = `<div class="msg-meta"><span class="msg-who">${who === 'user' ? 'You' : 'Jarvis'}</span></div><div class="msg-bubble">${safeContent}</div>`;
+    div.innerHTML = `<div class="msg-meta"><span class="msg-who">${who === 'user' ? 'You' : 'Atlas'}</span></div><div class="msg-bubble">${safeContent}</div>`;
     msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight;
   }
   function showTyping() {
     const msgs = document.getElementById('messages');
     const div = document.createElement('div'); div.className = 'msg ai'; div.id = 'typing-msg';
-    div.innerHTML = `<div class="msg-meta"><span class="msg-who">Jarvis</span></div><div class="msg-bubble"><div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div></div>`;
+    div.innerHTML = `<div class="msg-meta"><span class="msg-who">Atlas</span></div><div class="msg-bubble"><div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div></div>`;
     msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight;
   }
   function removeTyping() { document.getElementById('typing-msg')?.remove(); }
@@ -962,7 +962,7 @@ TOOLS:
     const msgs = document.getElementById('messages');
     msgs.innerHTML = '';
     const welcome = document.createElement('div'); welcome.className = 'msg ai';
-    welcome.innerHTML = `<div class="msg-meta"><span class="msg-who">Jarvis</span></div><div class="msg-bubble">Your personal agent is operational. How can I help?</div>`;
+    welcome.innerHTML = `<div class="msg-meta"><span class="msg-who">Atlas</span></div><div class="msg-bubble">Your personal agent is operational. How can I help?</div>`;
     msgs.appendChild(welcome);
     document.getElementById('ctx-msg-count').textContent = '0';
     setOrbStatus('Ready — Awaiting Input');

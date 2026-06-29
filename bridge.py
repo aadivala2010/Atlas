@@ -1,5 +1,5 @@
 """
-JARVIS Bridge v2.0 - Final Version
+ATLAS Bridge v2.0 - Final Version
 Full PC Control, Better File/Folder Finding
 """
 
@@ -60,12 +60,30 @@ try:
 except ImportError:
     HAS_TRASH = False
 
+try:
+    import psutil
+    HAS_PSUTIL = True
+except ImportError:
+    HAS_PSUTIL = False
+
+try:
+    import pytesseract
+    from PIL import Image
+    HAS_OCR = True
+except ImportError:
+    HAS_OCR = False
+
+try:
+    from win10toast import ToastNotifier
+    HAS_TOAST = True
+except ImportError:
+    HAS_TOAST = False
+
 # ── Configuration ─────────────────────────────────────────────────────────────
 load_dotenv()
 
-EMAIL_ADDRESS   = os.getenv("EMAIL_ADDRESS") or require_env("JARVIS_EMAIL")
-EMAIL_PASSWORD  = os.getenv("EMAIL_PASSWORD") or require_env("JARVIS_PASSWORD")
-GEMINI_API_KEY  = require_env("GEMINI_API_KEY")
+EMAIL_ADDRESS   = os.getenv("EMAIL_ADDRESS") or require_env("ATLAS_EMAIL")
+EMAIL_PASSWORD  = os.getenv("EMAIL_PASSWORD") or require_env("ATLAS_PASSWORD")
 HOME_BASE       = os.getenv("HOME_BASE", str(Path(__file__).resolve().parent))
 USER_ROOT       = os.getenv("USER_ROOT", str(Path.home()))
 
@@ -608,6 +626,257 @@ async def execute_action(req: CommandRequest):
                 f.write(content)
             return {"status": "success", "message": message}
 
+        # ── 17. MOUSE CONTROL ────────────────────────────────────────────────
+        elif action == "control_mouse":
+            op = data.get("operation", "").lower()
+            x = data.get("x")
+            y = data.get("y")
+            button = data.get("button", "left")
+            clicks = data.get("clicks", 1)
+            if op == "move":
+                pyautogui.moveTo(x, y, duration=0.15)
+                return {"status": "success", "message": f"Mouse moved to ({x}, {y})"}
+            elif op == "click":
+                pyautogui.click(x, y, button=button, clicks=clicks, interval=0.1)
+                return {"status": "success", "message": f"Clicked ({x}, {y})"}
+            elif op == "double_click":
+                pyautogui.doubleClick(x, y)
+                return {"status": "success", "message": f"Double-clicked ({x}, {y})"}
+            elif op == "right_click":
+                pyautogui.rightClick(x, y)
+                return {"status": "success", "message": f"Right-clicked ({x}, {y})"}
+            elif op == "drag":
+                ox = data.get("origin_x", pyautogui.position()[0])
+                oy = data.get("origin_y", pyautogui.position()[1])
+                pyautogui.drag(x - ox, y - oy, duration=0.3)
+                return {"status": "success", "message": f"Dragged to ({x}, {y})"}
+            elif op == "scroll":
+                pyautogui.scroll(data.get("amount", 3))
+                return {"status": "success", "message": f"Scrolled {data.get('amount', 3)}"}
+            elif op == "position":
+                pos = pyautogui.position()
+                return {"status": "success", "output": f"Mouse position: ({pos.x}, {pos.y})"}
+            elif op == "pixel_color":
+                color = pyautogui.pixel(x, y)
+                return {"status": "success", "output": f"Color at ({x}, {y}): rgb{color}"}
+
+        # ── 18. KEYBOARD CONTROL ──────────────────────────────────────────────
+        elif action == "control_keyboard":
+            op = data.get("operation", "").lower()
+            text = data.get("text", "")
+            keys = data.get("keys", [])
+            if op == "type":
+                pyautogui.write(text, interval=0.02)
+                return {"status": "success", "message": f"Typed text ({len(text)} chars)"}
+            elif op == "hotkey":
+                pyautogui.hotkey(*keys)
+                return {"status": "success", "message": f"Pressed hotkey: {'+'.join(keys)}"}
+            elif op == "press":
+                pyautogui.press(text)
+                return {"status": "success", "message": f"Pressed key: {text}"}
+            elif op == "key_down":
+                pyautogui.keyDown(text)
+                return {"status": "success", "message": f"Holding key: {text}"}
+            elif op == "key_up":
+                pyautogui.keyUp(text)
+                return {"status": "success", "message": f"Released key: {text}"}
+
+        # ── 19. WINDOW MANAGEMENT ────────────────────────────────────────────
+        elif action == "manage_windows":
+            op = data.get("operation", "").lower()
+            title = data.get("title", "")
+            if not HAS_GW:
+                return {"status": "error", "message": "pygetwindow not installed"}
+            if op == "list_all":
+                wins = gw.getAllWindows()
+                lines = []
+                for w in wins:
+                    try:
+                        if w.title.strip():
+                            lines.append(f"[{w.title}] minimized={w.isMinimized} active={w.isActive}")
+                    except Exception:
+                        pass
+                return {"status": "success", "output": "\n".join(lines[:40]) or "No windows found"}
+            if not title:
+                return {"status": "error", "message": "Window title required"}
+            matches = gw.getWindowsWithTitle(title)
+            if not matches:
+                return {"status": "error", "message": f"No window found with title containing '{title}'"}
+            win = matches[0]
+            if op == "focus":
+                try:
+                    win.activate()
+                except Exception:
+                    pyautogui.click(win.left + win.width//2, win.top + 5)
+                return {"status": "success", "message": f"Focused window: {title}"}
+            elif op == "minimize":
+                win.minimize()
+                return {"status": "success", "message": f"Minimized: {title}"}
+            elif op == "maximize":
+                win.maximize()
+                return {"status": "success", "message": f"Maximized: {title}"}
+            elif op == "restore":
+                win.restore()
+                return {"status": "success", "message": f"Restored: {title}"}
+            elif op == "close":
+                win.close()
+                return {"status": "success", "message": f"Closed: {title}"}
+            elif op == "resize":
+                win.resizeTo(data.get("width", 800), data.get("height", 600))
+                return {"status": "success", "message": f"Resized: {title}"}
+            elif op == "move":
+                win.moveTo(data.get("x", 0), data.get("y", 0))
+                return {"status": "success", "message": f"Moved: {title}"}
+            elif op == "get_info":
+                return {"status": "success", "output": f"Window: {win.title}\nPosition: ({win.left}, {win.top})\nSize: {win.width}x{win.height}\nMinimized: {win.isMinimized}\nMaximized: {win.isMaximized}\nActive: {win.isActive}"}
+
+        # ── 20. PROCESS MANAGEMENT ──────────────────────────────────────────
+        elif action == "manage_processes":
+            op = data.get("operation", "").lower()
+            name = data.get("name", "")
+            if not HAS_PSUTIL:
+                return {"status": "error", "message": "psutil not installed. Run: pip install psutil"}
+            if op == "list":
+                procs = []
+                for p in psutil.process_iter(['pid', 'name', 'memory_percent', 'cpu_percent']):
+                    try:
+                        info = p.info
+                        if info['name']:
+                            procs.append(f"PID:{info['pid']} {info['name']}  MEM:{info['memory_percent']:.1f}%")
+                    except Exception:
+                        pass
+                procs.sort(key=lambda x: float(x.split('MEM:')[1].replace('%','')), reverse=True)
+                return {"status": "success", "output": "\n".join(procs[:30])}
+            elif op == "find":
+                found = []
+                for p in psutil.process_iter(['pid', 'name', 'memory_percent']):
+                    try:
+                        if name.lower() in (p.info['name'] or '').lower():
+                            found.append(f"PID:{p.info['pid']} {p.info['name']}")
+                    except Exception:
+                        pass
+                return {"status": "success", "output": "\n".join(found[:20]) if found else f"No processes matching '{name}'"}
+            elif op == "kill":
+                killed = 0
+                for p in psutil.process_iter(['pid', 'name']):
+                    try:
+                        if p.info['name'] and name.lower() in p.info['name'].lower():
+                            p.kill()
+                            killed += 1
+                    except Exception:
+                        pass
+                return {"status": "success", "message": f"Killed {killed} process(es) matching '{name}'"}
+            elif op.startswith("kill_pid"):
+                pid = data.get("pid", 0)
+                try:
+                    p = psutil.Process(pid)
+                    p.kill()
+                    return {"status": "success", "message": f"Killed PID {pid}"}
+                except Exception as e:
+                    return {"status": "error", "message": f"Failed to kill PID {pid}: {str(e)}"}
+
+        # ── 21. SYSTEM INFO ──────────────────────────────────────────────────
+        elif action == "system_info":
+            info_type = data.get("type", "all").lower()
+            if not HAS_PSUTIL:
+                return {"status": "error", "message": "psutil not installed. Run: pip install psutil"}
+            parts = []
+            if info_type in ("all", "cpu"):
+                cpu = psutil.cpu_percent(interval=0.5)
+                count = psutil.cpu_count(logical=True)
+                phys = psutil.cpu_count(logical=False)
+                freq = psutil.cpu_freq()
+                freq_str = f"{freq.current:.0f}MHz" if freq else "N/A"
+                parts.append(f"CPU: {cpu}% used | {phys} cores / {count} threads @ {freq_str}")
+            if info_type in ("all", "memory"):
+                mem = psutil.virtual_memory()
+                parts.append(f"RAM: {mem.percent}% used ({mem.used//(1024**3)}GB/{mem.total//(1024**3)}GB)")
+            if info_type in ("all", "disk"):
+                disk = psutil.disk_usage('/')
+                parts.append(f"Disk: {disk.percent}% used ({disk.free//(1024**3)}GB free of {disk.total//(1024**3)}GB)")
+            if info_type in ("all", "battery"):
+                bat = psutil.sensors_battery()
+                if bat:
+                    plug = "Plugged in" if bat.power_plugged else "On battery"
+                    parts.append(f"Battery: {bat.percent}% ({plug})")
+                else:
+                    parts.append("Battery: No battery detected")
+            if info_type in ("all", "network"):
+                net = psutil.net_io_counters()
+                parts.append(f"Network: {net.bytes_sent//(1024**2)}MB sent / {net.bytes_recv//(1024**2)}MB received")
+            if info_type in ("all", "uptime"):
+                uptime_sec = int(psutil.boot_time())
+                from datetime import datetime
+                boot = datetime.fromtimestamp(uptime_sec)
+                now = datetime.now()
+                delta = now - boot
+                parts.append(f"Uptime: {delta.days}d {delta.seconds//3600}h {(delta.seconds//60)%60}m")
+            if info_type in ("all", "os"):
+                import platform
+                parts.append(f"OS: {platform.system()} {platform.release()} ({platform.version()})")
+            return {"status": "success", "output": "\n".join(parts)}
+
+        # ── 22. MEDIA CONTROL ────────────────────────────────────────────────
+        elif action == "media_control":
+            cmd = data.get("command", "").lower()
+            media_keys = {
+                "play_pause": "playpause",
+                "play": "playpause",
+                "pause": "playpause",
+                "next": "nexttrack",
+                "prev": "prevtrack",
+                "previous": "prevtrack",
+                "stop": "stop",
+            }
+            key = media_keys.get(cmd)
+            if key:
+                pyautogui.press(key)
+                return {"status": "success", "message": f"Media: {cmd}"}
+            # Also try direct media keys
+            media_map = {
+                "volume_up": "volumeup",
+                "volume_down": "volumedown",
+                "volume_mute": "volumemute",
+            }
+            mapped = media_map.get(cmd)
+            if mapped:
+                pyautogui.press(mapped)
+                return {"status": "success", "message": f"Media: {cmd}"}
+            return {"status": "error", "message": f"Unknown media command: {cmd}"}
+
+        # ── 23. NOTIFICATION ─────────────────────────────────────────────────
+        elif action == "notification":
+            if not HAS_TOAST:
+                return {"status": "error", "message": "win10toast not installed. Run: pip install win10toast"}
+            title = data.get("title", "Jarvis")
+            message = data.get("message", "")
+            duration = data.get("duration", 5)
+            try:
+                toaster = ToastNotifier()
+                toaster.show_toast(title, message, duration=duration, threaded=True)
+                return {"status": "success", "message": "Notification sent"}
+            except Exception as e:
+                return {"status": "error", "message": f"Notification failed: {str(e)}"}
+
+        # ── 24. OCR SCREEN ───────────────────────────────────────────────────
+        elif action == "ocr_screen":
+            if not HAS_OCR:
+                return {"status": "error", "message": "pytesseract not installed. Run: pip install pytesseract pytesseract"}
+            x = data.get("x", 0)
+            y = data.get("y", 0)
+            w = data.get("width", -1)
+            h = data.get("height", -1)
+            if w == -1 or h == -1:
+                screenshot = pyautogui.screenshot()
+            else:
+                screenshot = pyautogui.screenshot(region=(x, y, w, h))
+            try:
+                text = pytesseract.image_to_string(screenshot)
+                clean = ' '.join(text.strip().split())
+                return {"status": "success", "output": clean[:4000] if clean else "No text detected"}
+            except Exception as e:
+                return {"status": "error", "message": f"OCR failed: {str(e)}"}
+
         return {"status": "error", "message": f"Unknown action: {action}"}
 
     except Exception as e:
@@ -616,5 +885,5 @@ async def execute_action(req: CommandRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    print("JARVIS Bridge starting on http://localhost:5000")
+    print("ATLAS Bridge starting on http://localhost:5000")
     uvicorn.run(app, host="0.0.0.0", port=5000)

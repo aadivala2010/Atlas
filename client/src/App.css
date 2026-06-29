@@ -1,0 +1,263 @@
+:root {
+  --a: #2b6cb0;
+  --a-mid: #3182ce;
+  --a-light: #63b3ed;
+  --a-dim: rgba(49,130,206,.25);
+  --a-soft: rgba(49,130,206,.09);
+  --o-core: 43,108,176;
+  --o-mid: 49,130,206;
+  --border: rgba(49,130,206,.15);
+  --border-mid: rgba(49,130,206,.25);
+  --t1: rgba(210,230,255,.92);
+  --t2: rgba(160,190,230,.6);
+  --t3: rgba(120,155,200,.35);
+  --e1: cubic-bezier(.25,.46,.45,.94);
+  --e2: cubic-bezier(.34,1.56,.64,1);
+}
+
+:root[data-theme="green"] {
+  --a: #276749; --a-mid: #2f855a; --a-light: #48bb78;
+  --a-dim: rgba(47,133,90,.25); --a-soft: rgba(47,133,90,.09);
+  --o-core: 39,103,73; --o-mid: 47,133,90;
+  --border: rgba(47,133,90,.15); --border-mid: rgba(47,133,90,.25);
+}
+:root[data-theme="red"] {
+  --a: #9b2c2c; --a-mid: #c53030; --a-light: #fc8181;
+  --a-dim: rgba(197,48,48,.25); --a-soft: rgba(197,48,48,.09);
+  --o-core: 155,44,44; --o-mid: 197,48,48;
+  --border: rgba(197,48,48,.15); --border-mid: rgba(197,48,48,.25);
+}
+:root[data-theme="pink"] {
+  --a: #97266d; --a-mid: #b83280; --a-light: #ed64a6;
+  --a-dim: rgba(184,50,128,.25); --a-soft: rgba(184,50,128,.09);
+  --o-core: 151,38,109; --o-mid: 184,50,128;
+  --border: rgba(184,50,128,.15); --border-mid: rgba(184,50,128,.25);
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: 'DM Sans', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.bg-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.ui-layer {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ─── MAIN: side-by-side, equal columns ─── */
+#main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Both columns fade in together on load — opacity only, no scale/zoom */
+@keyframes appFadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* ─── CHAT COLUMN ─── */
+#chat-column {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  padding: 24px 0 0;
+  animation: appFadeIn 0.7s ease both;
+}
+
+#messages {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 20px 10px;
+  scroll-behavior: smooth;
+  user-select: text;
+  min-height: 0;
+}
+
+#messages::-webkit-scrollbar { width: 2px; }
+#messages::-webkit-scrollbar-thumb { background: var(--a-dim); border-radius: 2px; }
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 80%;
+  animation: msgIn .26s var(--e1) both;
+}
+
+@keyframes msgIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.msg.user { align-self: flex-end; align-items: flex-end; }
+.msg.ai   { align-self: flex-start; align-items: flex-start; }
+
+.msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 5px;
+}
+
+.msg-who {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8px;
+  font-weight: 500;
+  letter-spacing: .22em;
+  text-transform: uppercase;
+  color: var(--t3);
+}
+
+.msg.user .msg-who { color: var(--a-dim); }
+
+.msg-bubble {
+  padding: 11px 15px;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+  letter-spacing: .005em;
+  user-select: text;
+  cursor: text;
+}
+
+.msg.ai .msg-bubble {
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 8px 20px 20px 20px;
+  color: var(--t1);
+  box-shadow: 0 2px 16px rgba(0,0,0,.6);
+}
+
+.msg.user .msg-bubble {
+  background: #000;
+  border: 1px solid rgba(var(--o-core), .38);
+  border-radius: 20px 8px 20px 20px;
+  color: var(--t1);
+  box-shadow: 0 4px 18px rgba(0,0,0,.6);
+}
+
+.typing-indicator { display: flex; align-items: center; gap: 5px; padding: 4px 0; }
+.typing-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--a-light);
+  animation: typeDot 1.3s ease-in-out infinite;
+}
+.typing-dot:nth-child(2) { animation-delay: .18s; }
+.typing-dot:nth-child(3) { animation-delay: .36s; }
+@keyframes typeDot {
+  0%,100% { opacity: .2; transform: scale(.76); }
+  50%      { opacity: 1;  transform: scale(1.2); }
+}
+
+/* ─── INPUT ─── */
+#input-dock {
+  flex-shrink: 0;
+  padding: 8px 16px 20px;
+}
+
+#input-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0 6px 0 18px;
+  min-height: 52px;
+  background: #000;
+  border: 1px solid var(--border-mid);
+  border-radius: 28px;
+  box-shadow: 0 4px 32px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.04);
+  transition: border-color .2s, box-shadow .2s;
+}
+
+#input-bar:focus-within {
+  border-color: var(--a-mid);
+  box-shadow: 0 4px 32px rgba(0,0,0,.4), 0 0 0 3px var(--a-soft), inset 0 1px 0 rgba(255,255,255,.04);
+}
+
+#user-input {
+  flex: 1;
+  align-self: flex-end;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--t1);
+  font-family: 'DM Sans', sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  resize: none;
+  max-height: 96px;
+  padding: 14px 0;
+  margin: 0;
+}
+
+#user-input::placeholder { color: var(--t3); }
+
+#send-btn {
+  flex-shrink: 0;
+  width: 40px; height: 40px;
+  align-self: flex-end;
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--a-mid);
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  color: white;
+  box-shadow: 0 2px 12px var(--a-dim);
+  transition: background .2s, transform .15s var(--e2), box-shadow .2s;
+}
+
+#send-btn:hover {
+  background: var(--a-light);
+  transform: scale(1.1);
+  box-shadow: 0 4px 20px var(--a-dim);
+}
+
+#send-btn:disabled { opacity: .25; transform: none; box-shadow: none; }
+
+/* ─── ROBOT COLUMN ─── */
+#robot-column {
+  position: relative;
+  overflow: hidden;
+}
+
+/* Render surface fills the column. */
+.robot-stage {
+  position: absolute;
+  inset: 0;
+}

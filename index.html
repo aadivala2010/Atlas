@@ -3,14 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>Agent Jarvis</title>
+  <title>Agent Atlas</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600&family=JetBrains+Mono:wght@300;400;500&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     :root {
-      /* Blue (default - matches screenshot) */
       --a: #2b6cb0;
       --a-mid: #3182ce;
       --a-light: #63b3ed;
@@ -68,7 +67,6 @@
       user-select: none; -webkit-tap-highlight-color: transparent;
     }
 
-    /* Subtle starfield background */
     body::before {
       content: '';
       position: fixed; inset: 0; z-index: 0;
@@ -149,240 +147,121 @@
     }
     @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
 
-    #clock-date { text-align: right; flex-shrink: 0; }
+    .topbar-right {
+      display: flex; align-items: center; gap: 10px;
+      margin-left: auto; flex-shrink: 0;
+    }
+    #clock-date { text-align: right; flex-shrink: 0; min-width: 76px; }
     #clock { font-family: 'JetBrains Mono', monospace; font-size: 14px; color: var(--t1); letter-spacing: .07em; }
     #date-str { font-family: 'JetBrains Mono', monospace; font-size: 9px; font-weight: 300; color: var(--t3); letter-spacing: .18em; text-transform: uppercase; margin-top: 2px; }
+    .mode-picker {
+      position: relative;
+      display: flex; align-items: center;
+      flex-shrink: 0;
+    }
+    .mode-trigger {
+      min-width: 92px;
+      display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px; border: 1px solid rgba(255,255,255,.08);
+      background: rgba(255,255,255,.04);
+      color: var(--t1);
+      font-family: 'DM Sans', sans-serif; font-size: 12px;
+      cursor: pointer; outline: none;
+      transition: border-color .15s, background .15s, box-shadow .15s;
+    }
+    .mode-trigger:hover,
+    .mode-trigger:focus-visible,
+    .mode-picker.open .mode-trigger {
+      border-color: var(--border-mid);
+      background: rgba(255,255,255,.06);
+      box-shadow: 0 0 0 2px rgba(var(--o-mid), .12);
+    }
+    .mode-trigger-label { white-space: nowrap; }
+    .mode-trigger-caret {
+      width: 8px; height: 8px;
+      border-right: 1.5px solid var(--t2);
+      border-bottom: 1.5px solid var(--t2);
+      transform: translateY(-1px) rotate(45deg);
+      transition: transform .15s var(--e2);
+      flex-shrink: 0;
+    }
+    .mode-picker.open .mode-trigger-caret {
+      transform: translateY(1px) rotate(225deg);
+    }
+    .mode-menu {
+      position: absolute; top: calc(100% + 6px); right: 0;
+      min-width: 92px;
+      padding: 6px;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,.08);
+      background: rgba(8,18,40,.96);
+      box-shadow: 0 10px 28px rgba(0,0,0,.38);
+      backdrop-filter: blur(14px);
+      display: none;
+      z-index: 120;
+    }
+    .mode-picker.open .mode-menu { display: block; }
+    .mode-option {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--pt2);
+      text-align: left;
+      padding: 9px 10px;
+      border-radius: 7px;
+      font-family: 'DM Sans', sans-serif;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background .12s, color .12s;
+    }
+    .mode-option:hover,
+    .mode-option:focus-visible {
+      background: rgba(255,255,255,.06);
+      color: var(--t1);
+      outline: none;
+    }
+    .mode-option.active {
+      background: rgba(var(--o-mid), .14);
+      color: var(--a-light);
+    }
 
     /* ─── MAIN LAYOUT ─── */
     #main {
       flex: 1; display: grid;
-      grid-template-columns: 260px 1fr 260px;
+      grid-template-columns: 2fr 1fr;
       overflow: hidden; min-height: 0;
     }
 
-    /* ─── SIDE PANELS ─── */
-    .side-panel {
-      display: flex; flex-direction: column; gap: 10px;
-      margin: 12px; padding: 18px 14px;
-      overflow-y: auto; overflow-x: hidden;
-      background: var(--panel-bg);
-      border: 1px solid var(--panel-border);
-      border-radius: 22px;
-      box-shadow: 0 8px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.04);
-      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-      position: relative;
-    }
-    .side-panel.left {
-      margin-right: 6px;
-      transform: perspective(1600px) rotateY(2.5deg);
-      transform-origin: left center;
-      animation: panelSlideL .5s var(--e1) .05s both;
-    }
-    .side-panel.right {
-      margin-left: 6px;
-      transform: perspective(1600px) rotateY(-2.5deg);
-      transform-origin: right center;
-      animation: panelSlideR .5s var(--e1) .05s both;
-    }
-    @keyframes panelSlideL { from { opacity: 0; transform: perspective(1600px) rotateY(2.5deg) translateX(-12px); } to { opacity: 1; transform: perspective(1600px) rotateY(2.5deg) translateX(0); } }
-    @keyframes panelSlideR { from { opacity: 0; transform: perspective(1600px) rotateY(-2.5deg) translateX(12px); } to { opacity: 1; transform: perspective(1600px) rotateY(-2.5deg) translateX(0); } }
-
-    .panel-title {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 9px; font-weight: 500; letter-spacing: .28em; text-transform: uppercase;
-      color: var(--pt3); padding-bottom: 12px;
-      border-bottom: 1px solid rgba(255,255,255,.05); flex-shrink: 0;
-      display: flex; align-items: center; gap: 8px;
-    }
-    .panel-title::before {
-      content: ''; width: 12px; height: 1px;
-      background: var(--a-light); opacity: .6;
-    }
-
-    .site-list { display: flex; flex-direction: column; gap: 3px; }
-    .site-btn {
-      display: flex; align-items: center; gap: 10px;
-      padding: 9px 10px; border-radius: 11px;
-      border: 1px solid transparent; background: transparent;
-      cursor: pointer;
-      font-family: 'DM Sans', sans-serif; font-size: 13px; font-weight: 400;
-      color: var(--pt2); letter-spacing: .01em;
-      transition: background .15s, border-color .15s, color .15s, transform .12s;
-    }
-    .site-btn:hover {
-      background: rgba(var(--o-mid), .08);
-      border-color: rgba(var(--o-mid), .18);
-      color: var(--pt1); transform: translateX(3px);
-    }
-    .site-favicon {
-      width: 16px; height: 16px; border-radius: 3px;
-      flex-shrink: 0; object-fit: contain;
-      opacity: .85;
-    }
-    .site-dot {
-      width: 6px; height: 6px; border-radius: 50%;
-      background: var(--a-light); flex-shrink: 0; opacity: .6;
-    }
-    .site-name { flex: 1; text-align: left; }
-    .site-remove {
-      opacity: 0; color: var(--pt3); font-size: 12px;
-      cursor: pointer; padding: 2px 5px; border-radius: 4px;
-      transition: opacity .13s, color .13s; flex-shrink: 0;
-    }
-    .site-btn:hover .site-remove { opacity: .4; }
-    .site-remove:hover { opacity: 1 !important; color: #fc8181; }
-
-    #add-site-button {
-      margin-top: 6px; padding: 9px 10px;
-      background: transparent;
-      border: 1px dashed rgba(255,255,255,.08);
-      border-radius: 11px;
-      color: var(--pt3);
-      font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .12em;
-      cursor: pointer; width: 100%;
-      transition: border-color .15s, color .15s, background .15s;
-    }
-    #add-site-button:hover { border-color: var(--a-dim); color: var(--a-light); background: var(--a-soft); }
-
-    .stat-row {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 9px 2px; border-bottom: 1px solid rgba(255,255,255,.04);
-    }
-    .stat-label { font-family: 'JetBrains Mono', monospace; font-size: 9px; letter-spacing: .18em; color: var(--pt3); text-transform: uppercase; }
-    .stat-value { font-family: 'JetBrains Mono', monospace; font-size: 15px; font-weight: 500; color: var(--a-light); }
-
-    .action-btn {
-      width: 100%; padding: 9px 12px;
-      background: transparent;
-      border: 1px solid rgba(255,255,255,.07);
-      border-radius: 11px; color: var(--pt2);
-      font-family: 'JetBrains Mono', monospace; font-size: 9px; letter-spacing: .16em; text-transform: uppercase;
-      cursor: pointer; margin-top: 6px;
-      transition: background .15s, border-color .15s, color .15s;
-      display: flex; align-items: center; justify-content: center; gap: 6px;
-    }
-    .action-btn:hover { background: rgba(255,255,255,.04); border-color: rgba(255,255,255,.1); color: var(--pt1); }
-    .action-btn.danger:hover { background: rgba(252,129,129,.08); border-color: rgba(252,129,129,.25); color: #fc8181; }
-
-    #theme-switcher {
-      display: flex; align-items: center; gap: 8px;
-      margin-top: 14px; padding-top: 14px;
-      border-top: 1px solid rgba(255,255,255,.05);
-    }
-    .theme-label {
-      font-family: 'JetBrains Mono', monospace; font-size: 9px; letter-spacing: .2em;
-      text-transform: uppercase; color: var(--pt3); flex-shrink: 0; margin-right: 2px;
-    }
-    .theme-dot {
-      width: 11px; height: 11px; border-radius: 50%;
-      border: 1.5px solid rgba(255,255,255,.15); cursor: pointer; flex-shrink: 0;
-      transition: transform .2s var(--e2), border-color .2s, box-shadow .2s;
-    }
-    .theme-dot.active { border-color: rgba(255,255,255,.7); transform: scale(1.35); box-shadow: 0 0 6px currentColor; }
-    .theme-dot:hover { transform: scale(1.5); border-color: rgba(255,255,255,.55); }
-    .theme-dot[data-t="blue"]  { background: #63b3ed; }
-    .theme-dot[data-t="green"] { background: #48bb78; }
-    .theme-dot[data-t="red"]   { background: #fc8181; }
-    .theme-dot[data-t="pink"]  { background: #ed64a6; }
-
-    /* ─── CENTER ─── */
-    #center {
-      position: relative; display: flex; flex-direction: column;
-      align-items: center; overflow: hidden; isolation: isolate;
-    }
-
-    #orb-layer {
-      position: absolute; inset: 0; pointer-events: none; z-index: 1;
-      display: flex; align-items: center; justify-content: center;
-    }
-
-    /* Outer ambient rings */
-    .oring {
-      position: absolute; border-radius: 50%;
-      border: 1px solid var(--a-dim);
-      animation: oringR linear infinite;
-    }
-    .oring:nth-child(1) { width: 5560px; height: 5560px; animation-duration: 70s; opacity: .3; }
-    .oring:nth-child(2) { width: 4990px; height: 4990px; animation-duration: 50s; animation-direction: reverse; opacity: .18; border-style: dashed; }
-    .oring::after {
-      content: ''; position: absolute; top: -3px; left: 50%;
-      transform: translateX(-50%);
-      width: 5px; height: 5px; border-radius: 50%;
-      background: var(--a-light); opacity: .8;
-      box-shadow: 0 0 8px var(--a-light);
-    }
-    @keyframes oringR { from { transform: rotate(0); } to { transform: rotate(360deg); } }
-
-    #orb-wrap {
-      position: absolute; top: 50%; left: 50%;
-      transform: translate(-50%, -54%);
-      pointer-events: auto; cursor: pointer; z-index: 2;
-      animation: orbFloat 9s ease-in-out infinite, orbIn .9s var(--e2) .1s both;
-      filter: drop-shadow(0 0 28px rgba(var(--o-mid), .5));
-    }
-    @keyframes orbFloat {
-      0%,100% { transform: translate(-50%, -57%); }
-      50% { transform: translate(-50%, -51%); }
-    }
-    @keyframes orbIn {
-      from { opacity: 0; transform: translate(-50%, -54%) scale(.84); }
-      to { opacity: 1; transform: translate(-50%, -54%) scale(1); }
-    }
-
-    #orb-canvas {
-      display: block; width: 1100px; height: 1100px;
-      border-radius: 50%; overflow: hidden; pointer-events: auto;
-    }
-
-    #orb-status {
-      position: absolute; bottom: calc(50% - 268px); left: 50%;
-      transform: translateX(-50%);
-      font-family: 'JetBrains Mono', monospace; font-size: 8px; font-weight: 400;
-      letter-spacing: .3em; text-transform: uppercase; color: var(--a-light);
-      white-space: nowrap; pointer-events: none; z-index: 5;
-      transition: opacity .4s, color .4s;
-      opacity: .7;
-    }
-    #orb-substatus {
-      position: absolute; bottom: calc(50% - 252px); left: 50%;
-      transform: translateX(-50%);
-      font-family: 'JetBrains Mono', monospace; font-size: 8px; font-weight: 300;
-      letter-spacing: .18em; color: var(--t3);
-      white-space: nowrap; pointer-events: none; z-index: 5;
-      text-align: center; transition: color .3s;
-    }
-
-    /* ─── CHAT AREA ─── */
-    #chat-area {
-      position: absolute; inset: 0;
+    /* ─── CHAT COLUMN ─── */
+    #chat-column {
       display: flex; flex-direction: column;
-      padding: 10px 16px 100px;
-      pointer-events: none; z-index: 10;
+      position: relative; overflow: hidden;
+      padding: 10px 0 0;
     }
 
     #tts-toggle-btn {
       position: absolute; top: 12px; right: 16px; z-index: 20;
       display: flex; align-items: center; gap: 6px;
       padding: 6px 14px;
-      background: var(--panel-bg);
+      background: #000;
       border: 1px solid var(--border-mid);
       border-radius: 100px;
       color: var(--t2);
       font-family: 'JetBrains Mono', monospace; font-size: 9px; letter-spacing: .13em; text-transform: uppercase;
-      cursor: pointer; pointer-events: auto;
+      cursor: pointer;
       box-shadow: 0 2px 12px rgba(0,0,0,.3);
       transition: background .2s, border-color .2s, color .2s, transform .15s var(--e2);
-      backdrop-filter: blur(12px);
     }
     #tts-toggle-btn:hover { border-color: var(--a-mid); color: var(--a-light); transform: scale(1.04); }
-    #tts-toggle-btn.active { background: var(--a-soft); border-color: var(--a-mid); color: var(--a-light); }
+    #tts-toggle-btn.active { background: #000; border-color: var(--a-mid); color: var(--a-light); }
     .tts-icon { font-size: 13px; line-height: 1; }
 
     #messages {
       flex: 1; display: flex; flex-direction: column; gap: 10px;
       overflow-y: auto; overflow-x: hidden;
-      padding: 52px 6px 6px; scroll-behavior: smooth;
-      pointer-events: auto; user-select: text; min-height: 0;
+      padding: 56px 20px 10px; scroll-behavior: smooth;
+      user-select: text; min-height: 0;
       overscroll-behavior: contain;
     }
     #messages::-webkit-scrollbar { width: 2px; }
@@ -410,20 +289,18 @@
       user-select: text; cursor: text; border-radius: 16px;
     }
     .msg.ai .msg-bubble {
-      background: var(--surface);
+      background: #000;
       border: 1px solid var(--border);
       border-radius: 8px 20px 20px 20px;
       color: var(--t1);
-      box-shadow: 0 2px 16px rgba(0,0,0,.3);
-      backdrop-filter: blur(10px);
+      box-shadow: 0 2px 16px rgba(0,0,0,.6);
     }
     .msg.user .msg-bubble {
-      background: rgba(var(--o-core), .22);
-      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      background: #000;
       border: 1px solid rgba(var(--o-core), .38);
       border-radius: 20px 8px 20px 20px;
       color: var(--t1);
-      box-shadow: 0 4px 18px rgba(0,0,0,.3);
+      box-shadow: 0 4px 18px rgba(0,0,0,.6);
     }
 
     .typing-indicator { display: flex; align-items: center; gap: 5px; padding: 4px 0; }
@@ -437,20 +314,19 @@
 
     /* ─── INPUT ─── */
     #input-dock {
-      position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
-      width: calc(100% - 28px); max-width: 600px; z-index: 20;
-      pointer-events: auto; animation: dockIn .45s var(--e1) .15s both;
+      flex-shrink: 0;
+      padding: 8px 16px 16px;
+      animation: dockIn .45s var(--e1) .15s both;
     }
-    @keyframes dockIn { from { opacity: 0; transform: translateX(-50%) translateY(10px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
+    @keyframes dockIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 
     #input-bar {
       display: flex; align-items: flex-end; gap: 8px;
       padding: 0 6px 0 18px; min-height: 52px;
-      background: var(--panel-bg);
+      background: #000;
       border: 1px solid var(--border-mid);
       border-radius: 28px;
       box-shadow: 0 4px 32px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.04);
-      backdrop-filter: blur(20px);
       transition: border-color .2s, box-shadow .2s;
     }
     #input-bar:focus-within {
@@ -480,6 +356,73 @@
     #send-btn:disabled { opacity: .25; transform: none; box-shadow: none; }
     #send-btn svg { transition: transform .15s var(--e2); }
     #send-btn:hover svg { transform: translateX(1px) translateY(-1px); }
+
+    /* ─── ROBOT COLUMN ─── */
+    #robot-column {
+      position: relative; overflow: hidden;
+      isolation: isolate;
+      border-left: 1px solid var(--border);
+    }
+
+    #orb-layer {
+      position: absolute; inset: 0; pointer-events: none; z-index: 1;
+      display: flex; align-items: center; justify-content: center;
+    }
+
+    .oring {
+      position: absolute; border-radius: 50%;
+      border: 1px solid var(--a-dim);
+      animation: oringR linear infinite;
+    }
+    .oring:nth-child(1) { width: 5560px; height: 5560px; animation-duration: 70s; opacity: .3; }
+    .oring:nth-child(2) { width: 4990px; height: 4990px; animation-duration: 50s; animation-direction: reverse; opacity: .18; border-style: dashed; }
+    .oring::after {
+      content: ''; position: absolute; top: -3px; left: 50%;
+      transform: translateX(-50%);
+      width: 5px; height: 5px; border-radius: 50%;
+      background: var(--a-light); opacity: .8;
+      box-shadow: 0 0 8px var(--a-light);
+    }
+    @keyframes oringR { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+
+    #orb-wrap {
+      position: absolute; top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: auto; cursor: pointer; z-index: 2;
+      animation: orbFloat 9s ease-in-out infinite, orbIn .9s var(--e2) .1s both;
+      filter: drop-shadow(0 0 28px rgba(var(--o-mid), .5));
+    }
+    @keyframes orbFloat {
+      0%,100% { transform: translate(-50%, -53%); }
+      50% { transform: translate(-50%, -47%); }
+    }
+    @keyframes orbIn {
+      from { opacity: 0; transform: translate(-50%, -50%) scale(.84); }
+      to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+    }
+
+    #orb-canvas {
+      display: block; width: 1100px; height: 1100px;
+      border-radius: 50%; overflow: hidden; pointer-events: auto;
+    }
+
+    #orb-status {
+      position: absolute; bottom: 36px; left: 50%;
+      transform: translateX(-50%);
+      font-family: 'JetBrains Mono', monospace; font-size: 8px; font-weight: 400;
+      letter-spacing: .3em; text-transform: uppercase; color: var(--a-light);
+      white-space: nowrap; pointer-events: none; z-index: 5;
+      transition: opacity .4s, color .4s;
+      opacity: .7;
+    }
+    #orb-substatus {
+      position: absolute; bottom: 22px; left: 50%;
+      transform: translateX(-50%);
+      font-family: 'JetBrains Mono', monospace; font-size: 8px; font-weight: 300;
+      letter-spacing: .18em; color: var(--t3);
+      white-space: nowrap; pointer-events: none; z-index: 5;
+      text-align: center; transition: color .3s;
+    }
 
     /* ─── MODAL ─── */
     .modal-overlay {
@@ -521,34 +464,6 @@
       cursor: pointer; letter-spacing: .1em; text-transform: uppercase;
     }
     .modal-btn.primary { background: var(--a-mid); color: white; border-color: var(--a-mid); }
-
-    /* ─── AGENT TAG ─── */
-    .agent-tag {
-      margin-top: auto; padding-top: 12px;
-      border-top: 1px solid rgba(255,255,255,.04);
-      font-family: 'JetBrains Mono', monospace; font-size: 8px;
-      letter-spacing: .18em; color: var(--pt3);
-      text-align: center; text-transform: uppercase;
-      display: flex; align-items: center; justify-content: center; gap: 6px;
-    }
-    .agent-tag::before {
-      content: '';
-      width: 5px; height: 5px; border-radius: 50%;
-      background: var(--a-light); animation: blink 3s ease-in-out infinite;
-      box-shadow: 0 0 5px var(--a-light);
-    }
-    .service-row {
-      display: flex; align-items: center; gap: 8px;
-      padding: 7px 2px; border-bottom: 1px solid rgba(255,255,255,.04);
-    }
-    .svc-dot {
-      width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
-      background: var(--t3); transition: background .4s, box-shadow .4s;
-    }
-    .svc-dot.online  { background: #48bb78; box-shadow: 0 0 7px #48bb78; animation: blink 2.8s ease-in-out infinite; }
-    .svc-dot.offline { background: #fc8181; box-shadow: 0 0 7px rgba(252,129,129,.5); }
-    .svc-label { font-family: 'JetBrains Mono', monospace; font-size: 9px; letter-spacing: .18em; color: var(--pt2); text-transform: uppercase; flex: 1; }
-    .svc-state { font-family: 'JetBrains Mono', monospace; font-size: 9px; color: var(--pt3); letter-spacing: .08em; }
   </style>
 </head>
 <body>
@@ -569,38 +484,37 @@
       <div class="pill online">Online</div>
       <div class="pill ai">Agent Active</div>
     </div>
+    <div class="topbar-right">
+    <div class="mode-picker">
+      <button id="mode-trigger" class="mode-trigger" type="button" onclick="toggleModeMenu()" aria-haspopup="listbox" aria-expanded="false">
+        <span id="mode-trigger-label" class="mode-trigger-label">General</span>
+        <span class="mode-trigger-caret"></span>
+      </button>
+      <div id="mode-menu" class="mode-menu" role="listbox" aria-label="Atlas mode">
+        <button class="mode-option" type="button" data-mode="general" onclick="setMode('general')">General</button>
+        <button class="mode-option" type="button" data-mode="study" onclick="setMode('study')">Study</button>
+        <button class="mode-option" type="button" data-mode="coding" onclick="setMode('coding')">Coding</button>
+        <button class="mode-option" type="button" data-mode="research" onclick="setMode('research')">Research</button>
+        <button class="mode-option" type="button" data-mode="admin" onclick="setMode('admin')">Admin</button>
+      </div>
+    </div>
     <div id="clock-date">
       <div id="clock">--:--:--</div>
       <div id="date-str">Loading…</div>
     </div>
+    </div>
   </div>
 
   <div id="main">
-    <!-- LEFT PANEL -->
-    <div class="side-panel left">
-      <div class="panel-title">Quick Sites</div>
-      <div class="site-list" id="site-list-container"></div>
-      <button id="add-site-button" onclick="showAddSiteModal()">+ Add Site</button>
-    </div>
-
-    <!-- CENTER -->
-    <div id="center">
-      <div id="orb-layer" aria-hidden="true">
-        <div class="oring"></div>
-        <div class="oring"></div>
-      </div>
-      <div id="orb-wrap" onclick="document.getElementById('user-input').focus()">
-        <canvas id="orb-canvas" width="1100" height="1100"></canvas>
-      </div>
-      <div id="chat-area">
-        <button id="tts-toggle-btn" onclick="toggleTTS()">
-          <span class="tts-icon">🔇</span><span>Voice</span>
-        </button>
-        <div id="messages">
-          <div class="msg ai">
-            <div class="msg-meta"><span class="msg-who">Jarvis</span></div>
-            <div class="msg-bubble">Your personal agent is operational. How can I help?</div>
-          </div>
+    <!-- CHAT COLUMN (left 2/3) -->
+    <div id="chat-column">
+      <button id="tts-toggle-btn" onclick="toggleTTS()">
+        <span class="tts-icon">🔇</span><span>Voice</span>
+      </button>
+      <div id="messages">
+        <div class="msg ai">
+          <div class="msg-meta"><span class="msg-who">Atlas</span></div>
+          <div class="msg-bubble">Your personal agent is operational. How can I help?</div>
         </div>
       </div>
       <div id="input-dock">
@@ -615,38 +529,17 @@
       </div>
     </div>
 
-    <!-- RIGHT PANEL -->
-    <div class="side-panel right">
-      <div class="panel-title">Session Stats</div>
-      <div class="stat-row">
-        <span class="stat-label">Messages</span>
-        <span class="stat-value" id="ctx-msg-count">0</span>
+    <!-- ROBOT COLUMN (right 1/3) -->
+    <div id="robot-column">
+      <div id="orb-layer" aria-hidden="true">
+        <div class="oring"></div>
+        <div class="oring"></div>
       </div>
-      <button class="action-btn danger" onclick="clearContext()">
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
-        Clear Context
-      </button>
-
-      <div class="panel-title" style="margin-top:14px;">Services</div>
-      <div class="service-row" id="svc-bridge">
-        <span class="svc-dot" id="dot-bridge"></span>
-        <span class="svc-label">Bridge</span>
-        <span class="svc-state" id="state-bridge">Checking…</span>
+      <div id="orb-wrap" onclick="document.getElementById('user-input').focus()">
+        <canvas id="orb-canvas" width="1100" height="1100"></canvas>
       </div>
-      <div class="service-row" id="svc-telegram">
-        <span class="svc-dot" id="dot-telegram"></span>
-        <span class="svc-label">Relay</span>
-        <span class="svc-state" id="state-telegram">Checking…</span>
-      </div>
-
-      <div id="theme-switcher">
-        <span class="theme-label">Theme</span>
-        <div class="theme-dot active" data-t="blue"  onclick="setTheme('blue')"></div>
-        <div class="theme-dot"        data-t="green" onclick="setTheme('green')"></div>
-        <div class="theme-dot"        data-t="red"   onclick="setTheme('red')"></div>
-        <div class="theme-dot"        data-t="pink"  onclick="setTheme('pink')"></div>
-      </div>
-      <div class="agent-tag">Agent Jarvis</div>
+      <div id="orb-status">Ready — Awaiting Input</div>
+      <div id="orb-substatus"></div>
     </div>
   </div>
 </div>
@@ -659,41 +552,49 @@
   let isProcessing = false;
   let currentTheme = 'blue';
   let customSites = [];
+  let currentMode = 'general';
 
   // TTS Variables
   let ttsEnabled = false;
   let availableVoices = [];
   let currentUtterance = null;
 
-  const JARVIS_CONFIG = window.JARVIS_CONFIG || {};
-  const API_KEY = JARVIS_CONFIG.GEMINI_API_KEY || '';
+  const ATLAS_CONFIG = window.JARVIS_CONFIG || {};
+  const API_KEY = ATLAS_CONFIG.GEMINI_API_KEY || '';
   const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${API_KEY}`;
-  const BRIDGE_URL = JARVIS_CONFIG.BRIDGE_URL || "http://localhost:5000/api/execute";
+  const BRIDGE_URL = ATLAS_CONFIG.BRIDGE_URL || "http://localhost:5000/api/execute";
+  const MODE_INSTRUCTIONS = {
+    general: "GENERAL MODE: Be balanced, concise, and broadly helpful. Use normal Atlas behavior.",
+    study: "STUDY MODE: Explain clearly, use simple steps, quiz when useful, and prefer teaching over just giving the final answer. Focus on understanding and retention.",
+    coding: "CODING MODE: Be precise, technical, and implementation-oriented. Prefer debugging steps, code reasoning, and direct solutions for software work.",
+    research: "RESEARCH MODE: Be careful, structured, and evidence-seeking. Summarize findings clearly, separate certainty from uncertainty, and prioritize up-to-date information.",
+    admin: "ADMIN MODE: Be organized, efficient, and action-oriented. Focus on scheduling, email, reminders, files, and practical task completion."
+  };
 
-  const SYSTEM_INSTRUCTION = `You are JARVIS, a high-agency desktop assistant for Aadi.
+  const SYSTEM_INSTRUCTION = `You are ATLAS, a high-agency desktop assistant for Aadi. You have FULL control over the computer. Act like a human sitting at the keyboard.
 
 PREFIX COMMAND SYSTEM — ALWAYS FOLLOW EXACTLY
 The user uses prefixes to remove all ambiguity. You MUST obey them with zero interpretation:
 
   /f <n>   → Open a LOCAL folder, file, or document.
-                 Call open_folder. Pass ONLY the bare name — never include the word "open".
-                 "/f open HTML Files"  → open_folder(name="HTML Files")
-                 "/f resume.docx"      → open_folder(name="resume.docx")
-                 "/f Coding Projects"  → open_folder(name="Coding Projects")
+                  Call open_folder. Pass ONLY the bare name — never include the word "open".
+                  "/f open HTML Files"  → open_folder(name="HTML Files")
+                  "/f resume.docx"      → open_folder(name="resume.docx")
+                  "/f Coding Projects"  → open_folder(name="Coding Projects")
   /app <n> → Open an APPLICATION installed on this PC.
-                 Call open_app. Pass ONLY the bare app name — never include the word "open".
-                 "/app open Claude"    → open_app(app="Claude")
-                 "/app Telegram"       → open_app(app="Telegram")
+                  Call open_app. Pass ONLY the bare app name — never include the word "open".
+                  "/app open Claude"    → open_app(app="Claude")
+                  "/app Telegram"       → open_app(app="Telegram")
   /web <n>  → Open a WEBSITE in the browser.
-                 Parse the INTENT naturally and construct the correct URL yourself before calling open_web.
-                 Examples:
-                   "youtube"                    → https://youtube.com
-                   "veritasium on youtube"       → https://www.youtube.com/results?search_query=veritasium
-                   "mkbhd on youtube"           → https://www.youtube.com/results?search_query=mkbhd
-                   "reddit for X"               → https://www.reddit.com/search/?q=X
-                   "veritasium.com"             → https://veritasium.com
-                   "claude.ai"                  → https://claude.ai
-                 Always produce a specific working URL. Never pass raw natural language to open_web.
+                  Parse the INTENT naturally and construct the correct URL yourself before calling open_web.
+                  Examples:
+                    "youtube"                    → https://youtube.com
+                    "veritasium on youtube"       → https://www.youtube.com/results?search_query=veritasium
+                    "mkbhd on youtube"           → https://www.youtube.com/results?search_query=mkbhd
+                    "reddit for X"               → https://www.reddit.com/search/?q=X
+                    "veritasium.com"             → https://veritasium.com
+                    "claude.ai"                  → https://claude.ai
+                  Always produce a specific working URL. Never pass raw natural language to open_web.
 
 When a prefix is used, DO NOT second-guess it. Do not use search_files for /f.
 Do not use open_app for /web. Route to the correct tool and nothing else.
@@ -741,6 +642,26 @@ OPEN TOOLS:
 - open_app { app } - Open a Windows APPLICATION by name. Use for /app prefix.
 - open_web { url } - Open a WEBSITE in browser. Use for /web prefix.
 
+MOUSE & KEYBOARD CONTROL (full GUI automation):
+- control_mouse { operation, x, y, button, clicks } - Move, click, double_click, right_click, drag, scroll, position, pixel_color. This is how you interact with any UI element.
+- control_keyboard { operation, text, keys } - Type text, press hotkey (key combo list), press single key, key_down, key_up. Use hotkey for shortcuts like Ctrl+C, Alt+Tab, etc.
+
+WINDOW MANAGEMENT:
+- manage_windows { operation, title, x, y, width, height } - list_all, focus, minimize, maximize, restore, close, resize, move, get_info.
+
+PROCESS MANAGEMENT:
+- manage_processes { operation, name, pid } - list (top 30 by memory), find (search by name), kill (by name), kill_pid (by PID).
+
+SYSTEM MONITORING:
+- system_info { type } - all, cpu, memory, disk, battery, network, uptime, os.
+
+MEDIA & NOTIFICATIONS:
+- media_control { command } - play_pause, next, prev, stop, volume_up, volume_down.
+- notification { title, message, duration } - Send a Windows toast notification.
+
+SCREEN & OCR:
+- ocr_screen { x, y, width, height } - Read text from screen region (uses OCR).
+
 TOOLS:
 - search_web - Web search. ALWAYS use for current events, news, facts.
 - scrape_url - Read full text of a webpage.
@@ -771,6 +692,14 @@ TOOLS:
       { name: "clipboard_ops",     description: "Read or write the clipboard.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, text: { type: "STRING" } }, required: ["operation"] } },
       { name: "send_email",  description: "Send an email via Gmail.", parameters: { type: "OBJECT", properties: { to: { type: "STRING" }, subject: { type: "STRING" }, body: { type: "STRING" } }, required: ["to", "subject", "body"] } },
       { name: "read_emails", description: "Read the latest 5 emails from the inbox.", parameters: { type: "OBJECT", properties: {} } },
+      { name: "control_mouse", description: "Full mouse control: move, click, double-click, right-click, drag, scroll, get position, get pixel color. Use this to interact with any element on the screen.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, x: { type: "NUMBER" }, y: { type: "NUMBER" }, button: { type: "STRING" }, clicks: { type: "INTEGER" }, amount: { type: "INTEGER" }, origin_x: { type: "NUMBER" }, origin_y: { type: "NUMBER" } }, required: ["operation"] } },
+      { name: "control_keyboard", description: "Full keyboard control: type text, press hotkeys (list of key names), press single key. Common key names: ctrl, alt, shift, tab, enter, escape, up, down, left, right, backspace, delete, home, end, pageup, pagedown, f1-f12, volumeup, volumedown, playpause, nexttrack, prevtrack.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, text: { type: "STRING" }, keys: { type: "ARRAY", items: { type: "STRING" } } }, required: ["operation"] } },
+      { name: "manage_windows", description: "List, focus, minimize, maximize, restore, close, resize, move, or get info on windows by title. Use list_all to see all open windows.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, title: { type: "STRING" }, x: { type: "INTEGER" }, y: { type: "INTEGER" }, width: { type: "INTEGER" }, height: { type: "INTEGER" } }, required: ["operation"] } },
+      { name: "manage_processes", description: "List top processes, find a process by name, kill processes by name or PID.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, name: { type: "STRING" }, pid: { type: "INTEGER" } }, required: ["operation"] } },
+      { name: "system_info", description: "Get system information: all, cpu, memory, disk, battery, network, uptime, os.", parameters: { type: "OBJECT", properties: { type: { type: "STRING" } } } },
+      { name: "media_control", description: "Control media playback: play_pause, next, prev, stop, volume_up, volume_down.", parameters: { type: "OBJECT", properties: { command: { type: "STRING" } }, required: ["command"] } },
+      { name: "notification", description: "Send a Windows toast notification to the user.", parameters: { type: "OBJECT", properties: { title: { type: "STRING" }, message: { type: "STRING" }, duration: { type: "INTEGER" } }, required: ["title", "message"] } },
+      { name: "ocr_screen", description: "Read text from the screen using OCR. Optionally specify region (x, y, width, height). If no region given, reads entire screen.", parameters: { type: "OBJECT", properties: { x: { type: "INTEGER" }, y: { type: "INTEGER" }, width: { type: "INTEGER" }, height: { type: "INTEGER" } } } },
     ]
   }];
 
@@ -822,11 +751,11 @@ TOOLS:
 
   // ─── DRAG AND DROP ───
   function setupDragDrop() {
-    const center = document.getElementById('center');
-    center.addEventListener('dragover', e => { e.preventDefault(); center.style.outline = '2px dashed var(--a-mid)'; });
-    center.addEventListener('dragleave', () => { center.style.outline = ''; });
-    center.addEventListener('drop', e => {
-      e.preventDefault(); center.style.outline = '';
+    const col = document.getElementById('chat-column');
+    col.addEventListener('dragover', e => { e.preventDefault(); col.style.outline = '2px dashed var(--a-mid)'; });
+    col.addEventListener('dragleave', () => { col.style.outline = ''; });
+    col.addEventListener('drop', e => {
+      e.preventDefault(); col.style.outline = '';
       const files = e.dataTransfer.files;
       if (!files.length) return;
       const file = files[0];
@@ -843,32 +772,62 @@ TOOLS:
   // ─── GEMINI ───
   const MAX_TOOL_DEPTH = 6;
   const MAX_HISTORY_TURNS = 40;
+  const RETRYABLE_STATUS_CODES = new Set([429, 500, 503]);
 
-  async function processGeminiTurn(depth = 0) {
+  function shouldUseToolsForText(text) {
+    const value = (text || "").trim().toLowerCase();
+    if (!value) return false;
+    if (value.length <= 20 && /^(hi|hello|hey|yo|sup|what'?s up|hii+|hello jarvis|hey jarvis)$/.test(value)) return false;
+    if (/^(thanks|thank you|ok|okay|cool|nice|great|good morning|good night)$/.test(value)) return false;
+    return /(^\/f\b|^\/app\b|^\/web\b|^(open|launch|start|go to)\b|^(search|find|read|write|edit|delete|rename|move|copy|email|mail|clipboard|screenshot|volume|mute)\b|^(what is|who is|when is|tell me about|latest|current|today'?s|news|price|stock|score|weather)\b)/.test(value);
+  }
+
+  async function callGeminiApi(requestBody, attempt = 0) {
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody)
+    });
+    if (res.ok) return res.json();
+
+    const rawError = await res.text();
+    if (RETRYABLE_STATUS_CODES.has(res.status) && attempt < 1) {
+      const retryAfter = Number(res.headers.get('retry-after'));
+      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1800;
+      setOrbStatus('Retrying...');
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      return callGeminiApi(requestBody, attempt + 1);
+    }
+    if (res.status === 429) {
+      throw new Error("Gemini is rate limiting this key right now. Please wait a bit and try again.");
+    }
+    if (res.status === 503) {
+      throw new Error("Gemini is temporarily overloaded. Please try again in a moment.");
+    }
+    throw new Error(`API Error ${res.status}: ${rawError}`);
+  }
+
+  async function processGeminiTurn(depth = 0, useTools = true) {
     if (depth >= MAX_TOOL_DEPTH) return "Reached maximum tool call depth. Please try a simpler request.";
     if (!API_KEY) throw new Error("Missing GEMINI_API_KEY. Add it to config.js before using the chat UI.");
     if (conversationHistory.length > MAX_HISTORY_TURNS) {
-      // Trim to even number so user/model pairs stay intact
       const trimTo = MAX_HISTORY_TURNS % 2 === 0 ? MAX_HISTORY_TURNS : MAX_HISTORY_TURNS - 1;
       conversationHistory.splice(0, conversationHistory.length - trimTo);
     }
-    // Inject today's date fresh on every single call so Gemini always knows the current date
     const todayStr = new Date().toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
-    const systemWithDate = SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr);
+    const modeInstruction = MODE_INSTRUCTIONS[currentMode] || MODE_INSTRUCTIONS.general;
+    const systemWithDate = `${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}`;
 
     const requestBody = {
       system_instruction: { parts: [{ text: systemWithDate }] },
       contents: conversationHistory,
-      tools: geminiTools,
-      toolConfig: { functionCallingConfig: { mode: "AUTO" } },
-      generationConfig: { temperature: 0.2, maxOutputTokens: 2048 }
+      generationConfig: { temperature: 0.2, maxOutputTokens: useTools ? 1024 : 256 }
     };
-    const res = await fetch(API_URL, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
-    });
-    if (!res.ok) throw new Error(`API Error ${res.status}: ${await res.text()}`);
-    const data = await res.json();
+    if (useTools) {
+      requestBody.tools = geminiTools;
+      requestBody.toolConfig = { functionCallingConfig: { mode: "AUTO" } };
+    }
+    const data = await callGeminiApi(requestBody);
     const candidate = data.candidates?.[0];
     if (!candidate) throw new Error("No response from Gemini. The request may have been blocked.");
     const parts = candidate.content?.parts || [];
@@ -896,7 +855,7 @@ TOOLS:
     }
 
     if (hasFunctionCall) {
-      const recursiveResponse = await processGeminiTurn(depth + 1);
+      const recursiveResponse = await processGeminiTurn(depth + 1, true);
       if (!recursiveResponse.trim() && toolResults.length > 0) return toolResults[toolResults.length - 1].result;
       return recursiveResponse;
     }
@@ -908,6 +867,7 @@ TOOLS:
     const input = document.getElementById('user-input');
     const text = input.value.trim();
     if (!text || isProcessing) return;
+    const useTools = shouldUseToolsForText(text);
     isProcessing = true;
     input.value = ''; autoResize(input);
     addMessage('user', text);
@@ -915,7 +875,7 @@ TOOLS:
     showTyping();
     setOrbStatus('Thinking...');
     try {
-      const response = await processGeminiTurn();
+      const response = await processGeminiTurn(0, useTools);
       removeTyping();
       addMessage('ai', response);
       speakText(response);
@@ -926,7 +886,6 @@ TOOLS:
       setOrbStatus('Ready');
     } finally {
       isProcessing = false;
-      updateContext();
     }
   }
 
@@ -936,13 +895,13 @@ TOOLS:
     const msgs = document.getElementById('messages');
     const div = document.createElement('div'); div.className = 'msg ' + who;
     const safeContent = who === 'user' ? sanitizeHTML(content) : content;
-    div.innerHTML = `<div class="msg-meta"><span class="msg-who">${who === 'user' ? 'You' : 'Jarvis'}</span></div><div class="msg-bubble">${safeContent}</div>`;
+    div.innerHTML = `<div class="msg-meta"><span class="msg-who">${who === 'user' ? 'You' : 'Atlas'}</span></div><div class="msg-bubble">${safeContent}</div>`;
     msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight;
   }
   function showTyping() {
     const msgs = document.getElementById('messages');
     const div = document.createElement('div'); div.className = 'msg ai'; div.id = 'typing-msg';
-    div.innerHTML = `<div class="msg-meta"><span class="msg-who">Jarvis</span></div><div class="msg-bubble"><div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div></div>`;
+    div.innerHTML = `<div class="msg-meta"><span class="msg-who">Atlas</span></div><div class="msg-bubble"><div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div></div>`;
     msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight;
   }
   function removeTyping() { document.getElementById('typing-msg')?.remove(); }
@@ -952,87 +911,64 @@ TOOLS:
   }
   function autoResize(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 96) + 'px'; }
   function handleKey(e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }
-  function updateContext() {
-    document.getElementById('ctx-msg-count').textContent = conversationHistory.filter(m => m.role === 'user' && m.parts?.[0]?.text).length;
+  function closeModeMenu() {
+    const picker = document.querySelector('.mode-picker');
+    const trigger = document.getElementById('mode-trigger');
+    picker?.classList.remove('open');
+    trigger?.setAttribute('aria-expanded', 'false');
   }
-  function clearContext() {
-    conversationHistory = [];
-    const msgs = document.getElementById('messages');
-    msgs.innerHTML = '';
-    const welcome = document.createElement('div'); welcome.className = 'msg ai';
-    welcome.innerHTML = `<div class="msg-meta"><span class="msg-who">Jarvis</span></div><div class="msg-bubble">Your personal agent is operational. How can I help?</div>`;
-    msgs.appendChild(welcome);
-    document.getElementById('ctx-msg-count').textContent = '0';
-    setOrbStatus('Ready — Awaiting Input');
-    updateContext();
+  function toggleModeMenu() {
+    const picker = document.querySelector('.mode-picker');
+    const trigger = document.getElementById('mode-trigger');
+    if (!picker || !trigger) return;
+    const isOpen = picker.classList.toggle('open');
+    trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+  function setMode(mode) {
+    currentMode = MODE_INSTRUCTIONS[mode] ? mode : 'general';
+    try { localStorage.setItem('jarvis_mode', currentMode); } catch(e) {}
+    const label = document.getElementById('mode-trigger-label');
+    if (label) label.textContent = currentMode.charAt(0).toUpperCase() + currentMode.slice(1);
+    document.querySelectorAll('.mode-option').forEach(option => {
+      option.classList.toggle('active', option.dataset.mode === currentMode);
+    });
+    closeModeMenu();
+    setOrbStatus(`${currentMode.charAt(0).toUpperCase() + currentMode.slice(1)} Mode`);
   }
   function setTheme(n) {
     currentTheme = n;
     document.documentElement.setAttribute('data-theme', n);
     document.querySelectorAll('.theme-dot').forEach(d => d.classList.toggle('active', d.getAttribute('data-t') === n));
   }
-
-  // ─── QUICK SITES ───
-  function getDomain(url) {
-    try { return new URL(url).hostname.replace('www.', ''); } catch(e) { return url; }
-  }
-  function getFaviconUrl(url) {
-    const domain = getDomain(url);
-    return `https://www.google.com/s2/favicons?sz=32&domain=${domain}`;
-  }
-  function loadCustomSites() {
-    try {
-      const s = localStorage.getItem('jarvis_custom_sites');
-      customSites = s ? JSON.parse(s) : [
-        {name:'Google', url:'https://google.com'},
-        {name:'YouTube', url:'https://youtube.com'},
-        {name:'Gmail', url:'https://gmail.com'},
-        {name:'ChatGPT', url:'https://chatgpt.com'},
-        {name:'Claude', url:'https://claude.ai'},
-        {name:'Schoology', url:'https://schoology.com'},
-      ];
-      if (!s) saveCustomSites();
-    } catch(e) { customSites = []; }
-    renderSiteList();
-  }
-  function saveCustomSites() { try { localStorage.setItem('jarvis_custom_sites', JSON.stringify(customSites)); } catch(e) {} }
-  function renderSiteList() {
-    const c = document.getElementById('site-list-container');
-    if (!c) return;
-    c.innerHTML = '';
-    customSites.forEach((s, i) => {
-      const d = document.createElement('div'); d.className = 'site-btn';
-      const faviconUrl = getFaviconUrl(s.url);
-      d.innerHTML = `<img class="site-favicon" src="${faviconUrl}" onerror="this.style.display='none';this.nextElementSibling.style.display='block'" alt=""><span class="site-dot" style="display:none"></span><span class="site-name">${s.name}</span><span class="site-remove">✕</span>`;
-      d.querySelector('.site-name').onclick = () => window.open(s.url, '_blank');
-      d.querySelector('.site-remove').onclick = (e) => { e.stopPropagation(); removeSite(i); };
-      c.appendChild(d);
-    });
-  }
-  function addSite(name, url) {
-    if (!url.startsWith('http')) url = 'https://' + url;
-    customSites.push({name, url}); saveCustomSites(); renderSiteList();
-  }
-  function removeSite(i) { customSites.splice(i, 1); saveCustomSites(); renderSiteList(); }
-  function showAddSiteModal() {
-    const overlay = document.createElement('div'); overlay.className = 'modal-overlay';
-    const modal = document.createElement('div'); modal.className = 'modal';
-    modal.innerHTML = `<div class="modal-title">Add Quick Site</div><input id="s-name" class="modal-input" placeholder="Site Name"><input id="s-url" class="modal-input" placeholder="URL (e.g. github.com)"><div class="modal-buttons"><button class="modal-btn" id="s-can">Cancel</button><button class="modal-btn primary" id="s-con">Add</button></div>`;
-    overlay.appendChild(modal); document.body.appendChild(overlay);
-    document.getElementById('s-can').onclick = () => overlay.remove();
-    document.getElementById('s-con').onclick = () => {
-      const n = document.getElementById('s-name').value;
-      const u = document.getElementById('s-url').value;
-      if(n && u) { addSite(n, u); overlay.remove(); }
-    };
-    setTimeout(() => document.getElementById('s-name')?.focus(), 50);
+  function clearContext() {
+    conversationHistory = [];
+    const msgs = document.getElementById('messages');
+    msgs.innerHTML = '';
+    const welcome = document.createElement('div'); welcome.className = 'msg ai';
+    welcome.innerHTML = `<div class="msg-meta"><span class="msg-who">Atlas</span></div><div class="msg-bubble">Your personal agent is operational. How can I help?</div>`;
+    msgs.appendChild(welcome);
+    setOrbStatus('Ready — Awaiting Input');
   }
 
-  // ─── THREE.JS GLOBE — real textures ───
-  // Original neural orb renderer
+  // ─── ORB MOUSE TRACKING ───
+  let mouseTargetX = 0, mouseTargetY = 0;
+  let mouseCurrentX = 0, mouseCurrentY = 0;
+
+  const robotCol = document.getElementById('robot-column');
+  robotCol.addEventListener('mousemove', (e) => {
+    const rect = robotCol.getBoundingClientRect();
+    mouseTargetX = ((e.clientY - rect.top) / rect.height - 0.5) * 0.7;
+    mouseTargetY = ((e.clientX - rect.left) / rect.width - 0.5) * 1.0;
+  });
+  robotCol.addEventListener('mouseleave', () => {
+    mouseTargetX = 0;
+    mouseTargetY = 0;
+  });
+
+  // ─── ORB RENDERER ───
   const canvas = document.getElementById('orb-canvas');
   const ctx2d = canvas.getContext('2d');
-  const DPR = window.devicePixelRatio || 1; // No cap - use full device resolution
+  const DPR = window.devicePixelRatio || 1;
   const CSIZE = 1100;
   canvas.width = CSIZE * DPR;
   canvas.height = CSIZE * DPR;
@@ -1118,8 +1054,12 @@ TOOLS:
     ctx2d.clearRect(0, 0, canvas.width, canvas.height);
     const t = timestamp * 0.001;
 
-    rotY = t * 0.28;
-    const rotX = 0.18 + Math.sin(t * 0.17) * 0.12;
+    // Smooth mouse interpolation
+    mouseCurrentX += (mouseTargetX - mouseCurrentX) * 0.06;
+    mouseCurrentY += (mouseTargetY - mouseCurrentY) * 0.06;
+
+    rotY = t * 0.28 + mouseCurrentY;
+    const rotX = 0.18 + Math.sin(t * 0.17) * 0.12 + mouseCurrentX;
     const rotZ = Math.sin(t * 0.09) * 0.04;
 
     const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
@@ -1230,43 +1170,6 @@ TOOLS:
     requestAnimationFrame(drawOrbFrame);
   }
   requestAnimationFrame(drawOrbFrame);
-  function setSvcStatus(id, online, label) {
-    const dot   = document.getElementById('dot-' + id);
-    const state = document.getElementById('state-' + id);
-    if (!dot || !state) return;
-    dot.className   = 'svc-dot ' + (online ? 'online' : 'offline');
-    state.textContent = label;
-  }
-
-  async function checkBridge() {
-    try {
-      const r = await fetch('http://localhost:5000/docs', { method: 'GET', signal: AbortSignal.timeout(2000) });
-      setSvcStatus('bridge', r.ok, r.ok ? 'Online' : 'Error');
-    } catch {
-      setSvcStatus('bridge', false, 'Offline');
-    }
-  }
-
-  async function checkTelegram() {
-    try {
-      const r = await fetch('http://localhost:5000/api/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'ping', data: {} }),
-        signal: AbortSignal.timeout(2000)
-      });
-      // If bridge answers at all, telegram relay is co-running (same process group)
-      setSvcStatus('telegram', r.ok || r.status === 422, r.ok ? 'Online' : 'Running');
-    } catch {
-      setSvcStatus('telegram', false, 'Offline');
-    }
-  }
-
-  function startHealthChecks() {
-    checkBridge(); checkTelegram();
-    setInterval(() => { checkBridge(); checkTelegram(); }, 5000);
-  }
-  startHealthChecks();
 
   // ─── CLOCK ───
   function updateClock() {
@@ -1277,15 +1180,22 @@ TOOLS:
   setInterval(updateClock, 1000); updateClock();
 
   window.sendMessage = sendMessage;
+  window.setMode = setMode;
+  window.toggleModeMenu = toggleModeMenu;
   window.setTheme = setTheme;
   window.clearContext = clearContext;
   window.handleKey = handleKey;
   window.autoResize = autoResize;
-  window.showAddSiteModal = showAddSiteModal;
 
-  loadCustomSites();
+  try {
+    const savedMode = localStorage.getItem('jarvis_mode');
+    if (savedMode) currentMode = MODE_INSTRUCTIONS[savedMode] ? savedMode : 'general';
+  } catch(e) {}
+  setMode(currentMode);
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('.mode-picker')) closeModeMenu();
+  });
 })();
 </script>
 </body>
 </html>
-
