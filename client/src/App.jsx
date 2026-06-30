@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
+import * as faceapi from 'face-api.js'
 import Grainient from './components/Grainient/Grainient'
 import { SplineScene } from './components/ui/splite'
 import './App.css'
@@ -64,10 +65,14 @@ function App() {
   const [toolStatus, setToolStatus] = useState('')
   const [currentMode, setCurrentMode] = useState('general')
   const [theme, setTheme] = useState('dark')
+  const [headTracking, setHeadTracking] = useState(false)
   const conversationRef = useRef([])   // single source of truth for AI history (never rendered)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
+  const videoRef = useRef(null)
+  const canvasRef = useRef(null)
+  const headTrackingRef = useRef(false)
   const MAX_TOOL_DEPTH = 6
   const MAX_HISTORY_TURNS = 20
   const abortRef = useRef(null)
@@ -211,6 +216,15 @@ function App() {
       return
     }
 
+    if (text === '/head') {
+      if (!headTracking) {
+        initHeadTracking()
+      } else {
+        stopHeadTracking()
+      }
+      return
+    }
+
     addMessage('user', text)
     setIsProcessing(true)
     const gen = genRef.current
@@ -241,6 +255,63 @@ function App() {
   const autoResize = (e) => {
     e.target.style.height = 'auto'
     e.target.style.height = Math.min(e.target.scrollHeight, 96) + 'px'
+  }
+
+  const initHeadTracking = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } })
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream
+        videoRef.current.play()
+      }
+      const modelUrl = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/'
+      await faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl)
+      await faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl)
+      headTrackingRef.current = true
+      setHeadTracking(true)
+      detectHead()
+    } catch (e) {
+      addMessage('ai', `Head tracking error: ${e.message}. Camera access denied or unavailable.`)
+    }
+  }
+
+  const stopHeadTracking = () => {
+    headTrackingRef.current = false
+    setHeadTracking(false)
+    if (videoRef.current?.srcObject) {
+      videoRef.current.srcObject.getTracks().forEach(t => t.stop())
+    }
+  }
+
+  const detectHead = async () => {
+    if (!headTrackingRef.current || !videoRef.current) return
+    try {
+      const detection = await faceapi.detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions())
+      if (detection) {
+        const { x, y, width, height } = detection.detection.box
+        const centerX = x + width / 2
+        const centerY = y + height / 2
+        // Map face center (0-320, 0-240) to screen coords relative to robot column
+        const robotCol = document.getElementById('robot-column')
+        if (robotCol) {
+          const rect = robotCol.getBoundingClientRect()
+          const offsetX = (centerX / 320) * rect.width
+          const offsetY = (centerY / 240) * rect.height
+          const mouseX = rect.left + offsetX
+          const mouseY = rect.top + offsetY
+          // Simulate mouse move on the canvas
+          const evt = new MouseEvent('mousemove', {
+            bubbles: true,
+            clientX: mouseX,
+            clientY: mouseY,
+          })
+          robotCol.dispatchEvent(evt)
+        }
+      }
+    } catch (e) {
+      console.error('[head tracking]', e)
+    }
+    if (headTrackingRef.current) requestAnimationFrame(detectHead)
   }
 
   return (
@@ -319,6 +390,8 @@ function App() {
           </div>
         </div>
       </div>
+      <video ref={videoRef} style={{ display: 'none' }} width="320" height="240" />
+      <canvas ref={canvasRef} style={{ display: 'none' }} />
     </div>
   )
 }
