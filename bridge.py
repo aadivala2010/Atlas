@@ -3,11 +3,40 @@ ATLAS Bridge v2.0 - Final Version
 Full PC Control, Better File/Folder Finding
 """
 
-import os, subprocess, smtplib, imaplib, email, glob, shutil, re, base64, json, time
+import os, subprocess, smtplib, imaplib, email, glob, shutil, re, base64, json, time, webbrowser, ctypes, ctypes.wintypes
 import requests
 from pathlib import Path
 from email.mime.text import MIMEText
 from urllib.parse import quote, urlparse, parse_qs
+
+# ── Win32 helpers for wallpaper mode ──────────────────────────────────────────
+_user32 = ctypes.windll.user32
+_saved_wallpaper_path = ""
+
+def _get_current_wallpaper():
+    buf = ctypes.create_unicode_buffer(260)
+    _user32.SystemParametersInfoW(0x0073, 260, buf, 0)  # SPI_GETDESKWALLPAPER
+    return buf.value
+
+def _restore_wallpaper(path):
+    _user32.SystemParametersInfoW(0x0014, 0, path, 0x03)  # SPI_SETDESKWALLPAPER, SPIF_UPDATEINIFILE|SPIF_SENDCHANGE
+
+def _find_workerw():
+    """Return the HWND of the WorkerW that sits below desktop icons."""
+    result = ctypes.wintypes.HWND(0)
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+    def _enum(hwnd, _):
+        # WorkerW is the top-level window whose immediate child is SHELLDLL_DefView
+        if _user32.FindWindowExW(hwnd, None, "SHELLDLL_DefView", None):
+            # The WorkerW we want is the NEXT sibling of this one
+            next_ww = _user32.FindWindowExW(None, hwnd, "WorkerW", None)
+            if next_ww:
+                result.value = next_ww
+        return True
+
+    _user32.EnumWindows(_enum, 0)
+    return result.value
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,6 +108,12 @@ try:
 except ImportError:
     HAS_TOAST = False
 
+try:
+    from playwright.async_api import async_playwright
+    HAS_PLAYWRIGHT = True
+except ImportError:
+    HAS_PLAYWRIGHT = False
+
 # ── Configuration ─────────────────────────────────────────────────────────────
 load_dotenv()
 
@@ -111,7 +146,16 @@ class CommandRequest(BaseModel):
 
 # ── Gemini LLM proxy ──────────────────────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent"
+_GEMINI_MODELS = [
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+]
+
+# Persistent Playwright browser state
+_pw_instance = None
+_pw_browser = None
+_pw_page = None
 
 class LLMRequest(BaseModel):
     system: str = ""
@@ -147,7 +191,10 @@ def _openai_msgs_to_gemini(messages):
             for tc in (msg.get("tool_calls") or []):
                 raw_args = tc.get("function", {}).get("arguments", "{}")
                 args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                parts.append({"functionCall": {"name": tc["function"]["name"], "args": args}})
+                fc_part = {"functionCall": {"name": tc["function"]["name"], "args": args}}
+                if "_thought_signature" in tc:
+                    fc_part["thought_signature"] = tc["_thought_signature"]
+                parts.append(fc_part)
             if parts:
                 contents.append({"role": "model", "parts": parts})
         elif role == "tool":
@@ -175,11 +222,14 @@ def _gemini_to_message(gemini_resp):
             texts.append(part["text"])
         elif "functionCall" in part:
             fc = part["functionCall"]
-            tool_calls.append({
+            tc = {
                 "id": f"call_{idx}",
                 "type": "function",
                 "function": {"name": fc["name"], "arguments": json.dumps(fc.get("args", {}))},
-            })
+            }
+            if "thought_signature" in part:
+                tc["_thought_signature"] = part["thought_signature"]
+            tool_calls.append(tc)
     return {
         "role": "assistant",
         "content": "".join(texts).strip() or None,
@@ -198,20 +248,26 @@ async def proxy_llm(req: LLMRequest):
     if req.use_tools and req.tools:
         body["tools"] = _openai_tools_to_gemini(req.tools)
         body["tool_config"] = {"function_calling_config": {"mode": "AUTO"}}
-    url = f"{_GEMINI_URL}?key={GEMINI_API_KEY}"
-    for attempt in range(2):
-        try:
-            resp = requests.post(url, json=body, timeout=60)
-            if resp.status_code == 200:
-                return {"message": _gemini_to_message(resp.json())}
-            if resp.status_code in (429, 500, 503) and attempt == 0:
-                time.sleep(1.8)
-                continue
-            raise HTTPException(status_code=resp.status_code, detail=resp.text[:400])
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(status_code=502, detail=str(e))
+    last_error = None
+    for model in _GEMINI_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, json=body, timeout=60)
+                if resp.status_code == 200:
+                    return {"message": _gemini_to_message(resp.json())}
+                if resp.status_code in (429, 500, 503) and attempt < 2:
+                    time.sleep(2 ** attempt)
+                    continue
+                last_error = resp.text[:400]
+                break
+            except HTTPException:
+                raise
+            except Exception as e:
+                last_error = str(e)
+                if attempt < 2:
+                    time.sleep(2 ** attempt)
+    raise HTTPException(status_code=503, detail=last_error or "All models unavailable")
 
 @app.post("/api/execute")
 async def execute_action(req: CommandRequest):
@@ -248,17 +304,22 @@ async def execute_action(req: CommandRequest):
             pattern = data.get("pattern", "*")
             root = data.get("root", USER_ROOT)
             matches = []
+            keyword = pattern.replace("*", "").lower()
             for dirpath, dirnames, filenames in os.walk(root):
-                if any(b in dirpath.lower() for b in ["windows", "system32", "appdata"]):
+                dl = dirpath.lower()
+                if any(b in dl for b in ["windows", "system32", "appdata\\local\\temp", "appdata\\roaming\\npm", "node_modules"]):
                     continue
-                for fname in filenames:
-                    if pattern.replace("*", "").lower() in fname.lower():
-                        matches.append(os.path.join(dirpath, fname))
+                for d in dirnames:
+                    if keyword in d.lower():
+                        matches.append(os.path.join(dirpath, d) + "\\")
                         if len(matches) >= 30:
                             break
+                for fname in filenames:
+                    if keyword in fname.lower():
+                        matches.append(os.path.join(dirpath, fname))
                 if len(matches) >= 30:
                     break
-            return {"status": "success", "output": f"Found {len(matches)} files:\n" + "\n".join(matches[:30])}
+            return {"status": "success", "output": f"Found {len(matches)} items:\n" + "\n".join(matches[:30])}
 
         # ── 4. READ FILE ─────────────────────────────────────────────────────
         elif action == "read_file":
@@ -287,9 +348,30 @@ async def execute_action(req: CommandRequest):
             content = data.get("content", "")
             if not is_safe_path(path):
                 return {"status": "error", "message": "Access denied"}
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
             return {"status": "success", "message": f"File written: {path}"}
+
+        # ── 5b. CREATE FOLDER ────────────────────────────────────────────────
+        elif action == "create_folder":
+            raw = data.get("path", "").strip()
+            if not raw:
+                return {"status": "error", "message": "No path provided"}
+            if os.path.isabs(raw):
+                path = raw
+            else:
+                lower = raw.lower().replace("/", "\\")
+                for loc in ["desktop", "documents", "downloads", "pictures", "videos", "music"]:
+                    if lower.startswith(loc + "\\") or lower.startswith(loc + "/"):
+                        path = os.path.join(USER_ROOT, loc.capitalize(), raw[len(loc)+1:])
+                        break
+                else:
+                    path = os.path.join(USER_ROOT, "Desktop", raw)
+            if not is_safe_path(path):
+                return {"status": "error", "message": "Access denied"}
+            os.makedirs(path, exist_ok=True)
+            return {"status": "success", "message": f"Created folder: {path}"}
 
         # ── 6. OPEN APP ──────────────────────────────────────────────────────
         elif action == "open_app":
@@ -329,7 +411,31 @@ async def execute_action(req: CommandRequest):
                 "telegram":       os.path.join(USER_ROOT, r"AppData\Roaming\Telegram Desktop\Telegram.exe"),
                 # Claude - Windows Store App Path
                 "claude":         r"C:\Program Files\WindowsApps\Claude_1.3109.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe",
+                # Windows 11 built-in URI schemes
+                "settings":       "ms-settings:",
+                "store":          "ms-windows-store:",
+                "windows store":  "ms-windows-store:",
+                "mail":           "outlookmail:",
+                "calendar":       "outlookcal:",
+                "photos":         "ms-photos:",
+                "camera":         "microsoft.windows.camera:",
+                "paint":          "mspaint.exe",
+                "wordpad":        "wordpad.exe",
+                "task manager":   "taskmgr.exe",
+                "taskmgr":        "taskmgr.exe",
+                "snip":           "ms-screenclip:",
+                "snipping tool":  "ms-screenclip:",
+                "xbox":           "xbox:",
+                "maps":           "bingmaps:",
+                "clock":          "ms-clock:",
+                "weather":        "bingweather:",
             }
+            # Handle URI-scheme apps (ms-settings:, etc.)
+            def _launch_uri_app(uri_or_exe):
+                if ":" in uri_or_exe and not uri_or_exe.startswith("C:") and not os.path.sep in uri_or_exe:
+                    os.startfile(uri_or_exe)
+                    return True
+                return False
 
             # Check alias map (exact then fuzzy)
             matched = apps.get(target_lower)
@@ -396,6 +502,8 @@ async def execute_action(req: CommandRequest):
                 return {"status": "error", "message": "Claude app not found. Make sure it is installed."}
 
             if matched:
+                if _launch_uri_app(matched):
+                    return {"status": "success", "message": f"Opened {target_lower.title()}."}
                 if os.path.isabs(matched) or matched.startswith(USER_ROOT):
                     if os.path.isfile(matched):
                         subprocess.Popen([matched])
@@ -405,7 +513,7 @@ async def execute_action(req: CommandRequest):
                         os.startfile(matched)
                         return {"status": "success", "message": f"Opened {target_lower.title()}."}
                     except:
-                        os.system(f'start "" "{matched}"')
+                        subprocess.run(["cmd", "/c", "start", "", matched], shell=False)
                         return {"status": "success", "message": f"Opened {target_lower.title()}."}
 
             # Search Desktop / Documents / Downloads for .lnk or .exe
@@ -483,7 +591,8 @@ async def execute_action(req: CommandRequest):
 
             # Full deep search — exact folder/file name match
             for dirpath, dirnames, filenames in os.walk(USER_ROOT):
-                if any(b in dirpath.lower() for b in ["windows", "system32", "appdata", "node_modules"]):
+                dl = dirpath.lower()
+                if any(b in dl for b in ["windows", "system32", "appdata\\local\\temp", "appdata\\roaming\\npm", "node_modules"]):
                     continue
                 for d in dirnames:
                     if d.lower() == name.lower():
@@ -567,7 +676,7 @@ async def execute_action(req: CommandRequest):
                         # Fall back to Google search
                         url = f"https://www.google.com/search?q={target.replace(' ', '+')}"
 
-            os.system(f'start "" "{url}"')
+            webbrowser.open(url)
             return {"status": "success", "message": f"Opened {url}"}
 
         # ── 7. SCRAPE URL ────────────────────────────────────────────────────
@@ -693,12 +802,15 @@ async def execute_action(req: CommandRequest):
         elif action == "delete_file":
             path = resolve_path(data.get("path", ""))
             if not os.path.exists(path):
-                return {"status": "error", "message": f"File not found: {path}"}
+                return {"status": "error", "message": f"Not found: {path}"}
             if not is_safe_path(path):
                 return {"status": "error", "message": "Access denied"}
             if HAS_TRASH:
                 send2trash(path)
                 return {"status": "success", "message": f"Moved to Recycle Bin: {path}"}
+            elif os.path.isdir(path):
+                shutil.rmtree(path)
+                return {"status": "success", "message": f"Deleted folder: {path}"}
             else:
                 os.remove(path)
                 return {"status": "success", "message": f"Deleted: {path}"}
@@ -962,7 +1074,136 @@ async def execute_action(req: CommandRequest):
             except Exception as e:
                 return {"status": "error", "message": f"Notification failed: {str(e)}"}
 
-        # ── 24. OCR SCREEN ───────────────────────────────────────────────────
+        # ── 24. BROWSER CONTROL (Playwright) ────────────────────────────────
+        elif action == "browser_control":
+            if not HAS_PLAYWRIGHT:
+                return {"status": "error", "message": "Playwright not installed. Run: pip install playwright && playwright install chromium"}
+            op = data.get("operation", "").lower()
+            global _pw_instance, _pw_browser, _pw_page
+
+            async def _ensure_browser():
+                global _pw_instance, _pw_browser, _pw_page
+                if _pw_browser is None or not _pw_browser.is_connected():
+                    _pw_instance = await async_playwright().start()
+                    _pw_browser = await _pw_instance.chromium.launch(headless=False, channel="chrome")
+                if _pw_page is None or _pw_page.is_closed():
+                    _pw_page = await _pw_browser.new_page()
+                return _pw_page
+
+            import asyncio
+            loop = asyncio.get_event_loop()
+
+            if op == "navigate":
+                url = data.get("url", "")
+                async def _nav():
+                    page = await _ensure_browser()
+                    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    return page.url
+                final_url = loop.run_until_complete(_nav())
+                return {"status": "success", "message": f"Navigated to {final_url}"}
+
+            elif op == "get_text":
+                async def _get_text():
+                    page = await _ensure_browser()
+                    return await page.inner_text("body")
+                text = loop.run_until_complete(_get_text())
+                return {"status": "success", "output": text[:8000]}
+
+            elif op == "get_url":
+                if _pw_page and not _pw_page.is_closed():
+                    return {"status": "success", "output": _pw_page.url}
+                return {"status": "error", "message": "No browser page open"}
+
+            elif op == "click":
+                selector = data.get("selector", "")
+                text_match = data.get("text", "")
+                async def _click():
+                    page = await _ensure_browser()
+                    if text_match:
+                        await page.get_by_text(text_match, exact=False).first.click(timeout=10000)
+                    else:
+                        await page.click(selector, timeout=10000)
+                loop.run_until_complete(_click())
+                return {"status": "success", "message": f"Clicked element"}
+
+            elif op == "type":
+                selector = data.get("selector", "")
+                text = data.get("text", "")
+                async def _type():
+                    page = await _ensure_browser()
+                    await page.fill(selector, text)
+                loop.run_until_complete(_type())
+                return {"status": "success", "message": f"Typed text into {selector}"}
+
+            elif op == "scroll":
+                direction = data.get("direction", "down")
+                amount = data.get("amount", 500)
+                async def _scroll():
+                    page = await _ensure_browser()
+                    delta = amount if direction == "down" else -amount
+                    await page.evaluate(f"window.scrollBy(0, {delta})")
+                loop.run_until_complete(_scroll())
+                return {"status": "success", "message": f"Scrolled {direction}"}
+
+            elif op == "screenshot":
+                async def _ss():
+                    page = await _ensure_browser()
+                    buf = await page.screenshot(type="png")
+                    return base64.b64encode(buf).decode()
+                b64 = loop.run_until_complete(_ss())
+                return {"status": "success", "output": b64, "mime": "image/png"}
+
+            elif op == "go_back":
+                async def _back():
+                    page = await _ensure_browser()
+                    await page.go_back()
+                loop.run_until_complete(_back())
+                return {"status": "success", "message": "Went back"}
+
+            elif op == "go_forward":
+                async def _fwd():
+                    page = await _ensure_browser()
+                    await page.go_forward()
+                loop.run_until_complete(_fwd())
+                return {"status": "success", "message": "Went forward"}
+
+            elif op == "evaluate":
+                script = data.get("script", "")
+                async def _eval():
+                    page = await _ensure_browser()
+                    return str(await page.evaluate(script))
+                result = loop.run_until_complete(_eval())
+                return {"status": "success", "output": result}
+
+            elif op == "find_elements":
+                selector = data.get("selector", "")
+                async def _find():
+                    page = await _ensure_browser()
+                    els = await page.query_selector_all(selector)
+                    texts = []
+                    for el in els[:20]:
+                        t = await el.inner_text()
+                        texts.append(t.strip())
+                    return texts
+                texts = loop.run_until_complete(_find())
+                return {"status": "success", "output": "\n".join(texts)}
+
+            elif op == "close":
+                async def _close():
+                    global _pw_browser, _pw_page, _pw_instance
+                    if _pw_page and not _pw_page.is_closed():
+                        await _pw_page.close()
+                    if _pw_browser:
+                        await _pw_browser.close()
+                    if _pw_instance:
+                        await _pw_instance.stop()
+                    _pw_page = _pw_browser = _pw_instance = None
+                loop.run_until_complete(_close())
+                return {"status": "success", "message": "Browser closed"}
+
+            return {"status": "error", "message": f"Unknown browser operation: {op}"}
+
+        # ── 25. OCR SCREEN ───────────────────────────────────────────────────
         elif action == "ocr_screen":
             if not HAS_OCR:
                 return {"status": "error", "message": "pytesseract not installed. Run: pip install pytesseract pillow"}
@@ -980,6 +1221,35 @@ async def execute_action(req: CommandRequest):
                 return {"status": "success", "output": clean[:4000] if clean else "No text detected"}
             except Exception as e:
                 return {"status": "error", "message": f"OCR failed: {str(e)}"}
+
+        # ── 26. WALLPAPER MODE ───────────────────────────────────────────────
+        elif action == "set_wallpaper_mode":
+            global _saved_wallpaper_path
+            hwnd = int(data.get("hwnd", 0))
+            enable = data.get("enable", True)
+            if not hwnd:
+                return {"status": "error", "message": "No HWND provided"}
+
+            if enable:
+                _saved_wallpaper_path = _get_current_wallpaper()
+                progman = _user32.FindWindowW("Progman", None)
+                _user32.SendMessageTimeoutW(progman, 0x052C, 0, 0, 0, 1000, None)
+                workerw = _find_workerw()
+                if not workerw:
+                    return {"status": "error", "message": "Could not find WorkerW — desktop may not be in standard state"}
+                _user32.SetParent(hwnd, workerw)
+                return {"status": "success", "message": "Wallpaper mode enabled"}
+            else:
+                _user32.SetParent(hwnd, 0)
+                GWL_STYLE = -16
+                WS_POPUP    = 0x80000000
+                WS_VISIBLE  = 0x10000000
+                SWP_FLAGS   = 0x0027  # NOMOVE | NOSIZE | NOZORDER | FRAMECHANGED
+                _user32.SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE)
+                _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FLAGS)
+                if _saved_wallpaper_path:
+                    _restore_wallpaper(_saved_wallpaper_path)
+                return {"status": "success", "message": "Wallpaper mode disabled"}
 
         return {"status": "error", "message": f"Unknown action: {action}"}
 

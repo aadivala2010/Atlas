@@ -106,8 +106,8 @@ html, body, #root {
   min-height: 0;
 }
 
-#messages::-webkit-scrollbar { width: 2px; }
-#messages::-webkit-scrollbar-thumb { background: var(--a-dim); border-radius: 2px; }
+#messages { -ms-overflow-style: none; scrollbar-width: none; }
+#messages::-webkit-scrollbar { display: none; }
 
 .msg {
   display: flex;

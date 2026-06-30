@@ -8,91 +8,51 @@ const BRIDGE_URL = `${BRIDGE_BASE}/api/execute`
 const LLM_URL = `${BRIDGE_BASE}/api/llm`
 
 const MODE_INSTRUCTIONS = {
-  general: "GENERAL MODE: Be balanced, concise, and broadly helpful.",
-  study: "STUDY MODE: Explain clearly, use simple steps, quiz when useful.",
-  coding: "CODING MODE: Be precise, technical, and implementation-oriented.",
-  research: "RESEARCH MODE: Be careful, structured, and evidence-seeking.",
-  admin: "ADMIN MODE: Be organized, efficient, and action-oriented.",
+  general: "Be concise and helpful.",
+  study: "Explain clearly with steps.",
+  coding: "Be precise and technical.",
+  research: "Be careful and evidence-based.",
+  admin: "Be organized and efficient.",
 }
 
-const SYSTEM_INSTRUCTION = `You are ATLAS, a high-agency desktop assistant for Aadi. You have FULL control over the computer. Act like a human sitting at the keyboard.
+const SYSTEM_INSTRUCTION = `You are ATLAS, a desktop assistant for Aadi. You control the computer.
 
-PREFIX COMMAND SYSTEM:
-  /f <n>   → Open a LOCAL folder/file. Call open_folder.
-  /app <n> → Open an APPLICATION. Call open_app.
-  /web <n>  → Open a WEBSITE. Parse intent, construct URL, call open_web.
+/f <name> = open folder/file | /app <name> = app | /web <url> = website
 
-CORE RULES:
-1. ACTION OVER PERMISSION: Never ask "Would you like me to...". Just do it.
-2. NO EMPTY RESPONSES: Always confirm what happened.
-3. SAFETY: Never write to or delete files in C:\\Windows, C:\\Program Files, or System32.
-4. TTS COMPATIBILITY: No asterisks, slashes, dashes, brackets. Use only commas, periods, question marks.
-5. API ERROR 503 - tell user to try again.
-6. NEVER LIE - if you cannot do something, admit failure.
+RULES: Do it (don't ask). Confirm success. No C:\\Windows/System32/Program Files. Plain text. Today: __TODAY__
 
-RESPONSE STYLE: Concise, direct, conversational. Plain text only.
-Today's date is: __TODAY__
+Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, get_active_window`
 
-FILE SYSTEM TOOLS:
-- open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory
-
-OPEN TOOLS:
-- open_app, open_web
-
-MOUSE & KEYBOARD CONTROL:
-- control_mouse { operation, x, y, button, clicks } - Move, click, double_click, right_click, drag, scroll, position, pixel_color
-- control_keyboard { operation, text, keys } - Type, hotkey, press, key_down, key_up
-
-WINDOW MANAGEMENT:
-- manage_windows { operation, title, x, y, width, height } - list_all, focus, minimize, maximize, restore, close, resize, move, get_info
-
-PROCESS MANAGEMENT:
-- manage_processes { operation, name, pid } - list, find, kill, kill_pid
-
-SYSTEM MONITORING:
-- system_info { type } - all, cpu, memory, disk, battery, network, uptime, os
-
-MEDIA & NOTIFICATIONS:
-- media_control { command } - play_pause, next, prev, stop, volume_up, volume_down
-- notification { title, message, duration } - Windows toast notification
-
-SCREEN READING:
-- ocr_screen { x, y, width, height } - Read text from screen region
-
-OTHER TOOLS: search_web, scrape_url, run_shell, system_control, get_active_window, clipboard_ops, send_email, read_emails`
-
-const fn = (name, description, properties = {}, required = []) => ({
-  type: "function",
-  function: { name, description, parameters: { type: "object", properties, required } }
-})
-
+const fn = (n, d, p = {}, r = []) => ({ type: "function", function: { name: n, description: d, parameters: { type: "object", properties: p, required: r } } })
 const openRouterTools = [
-  fn("open_folder", "Open a local folder or file by name.", { name: { type: "string" } }, ["name"]),
-  fn("open_app", "Open an installed Windows application.", { app: { type: "string" } }, ["app"]),
-  fn("open_web", "Open a URL in the default browser.", { url: { type: "string" } }, ["url"]),
-  fn("search_files", "Search for files by name pattern.", { pattern: { type: "string" }, root: { type: "string" } }),
-  fn("read_file", "Read the contents of a file.", { path: { type: "string" } }, ["path"]),
-  fn("edit_file", "Surgically edit a file.", { path: { type: "string" }, find: { type: "string" }, replace: { type: "string" }, append: { type: "string" } }, ["path"]),
-  fn("manage_file", "Create or overwrite a file.", { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
-  fn("move_rename", "Move, copy, or rename.", { source: { type: "string" }, destination: { type: "string" }, operation: { type: "string" } }, ["source", "destination"]),
-  fn("delete_file", "Safely delete a file.", { path: { type: "string" } }, ["path"]),
-  fn("list_directory", "List folder contents.", { path: { type: "string" } }),
-  fn("search_web", "Search the web for real-time information.", { query: { type: "string" } }, ["query"]),
-  fn("scrape_url", "Fetch and read full text of a URL.", { url: { type: "string" } }, ["url"]),
-  fn("run_shell", "Execute a shell command.", { command: { type: "string" } }, ["command"]),
-  fn("system_control", "Screenshot or volume control.", { control: { type: "string" } }, ["control"]),
-  fn("get_active_window", "Get focused window title."),
-  fn("clipboard_ops", "Read or write clipboard.", { operation: { type: "string" }, text: { type: "string" } }, ["operation"]),
-  fn("send_email", "Send email via Gmail.", { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } }, ["to", "subject", "body"]),
-  fn("read_emails", "Read latest 5 emails."),
-  fn("control_mouse", "Full mouse control: move, click, double_click, right_click, drag, scroll, get position, get pixel color.", { operation: { type: "string" }, x: { type: "number" }, y: { type: "number" }, button: { type: "string" }, clicks: { type: "integer" }, amount: { type: "integer" }, origin_x: { type: "number" }, origin_y: { type: "number" } }, ["operation"]),
-  fn("control_keyboard", "Full keyboard control: type text, press hotkeys (list), press single key. Common keys: ctrl, alt, shift, tab, enter, escape, up, down, left, right, backspace, delete, f1-f12, volumeup, playpause.", { operation: { type: "string" }, text: { type: "string" }, keys: { type: "array", items: { type: "string" } } }, ["operation"]),
-  fn("manage_windows", "List, focus, minimize, maximize, restore, close, resize, move, or get info on windows by title.", { operation: { type: "string" }, title: { type: "string" }, x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }, ["operation"]),
-  fn("manage_processes", "List top processes, find by name, kill by name or PID.", { operation: { type: "string" }, name: { type: "string" }, pid: { type: "integer" } }, ["operation"]),
-  fn("system_info", "Get system information: all, cpu, memory, disk, battery, network, uptime, os.", { type: { type: "string" } }),
-  fn("media_control", "Control media playback: play_pause, next, prev, stop, volume_up, volume_down.", { command: { type: "string" } }, ["command"]),
-  fn("notification", "Send a Windows toast notification.", { title: { type: "string" }, message: { type: "string" }, duration: { type: "integer" } }, ["title", "message"]),
-  fn("ocr_screen", "Read text from screen via OCR. Optionally specify region.", { x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }),
+  fn("create_folder", "Create folder", { path: { type: "string" } }, ["path"]),
+  fn("open_folder", "Open folder/file", { name: { type: "string" } }, ["name"]),
+  fn("open_app", "Launch app", { app: { type: "string" } }, ["app"]),
+  fn("open_web", "Open URL", { url: { type: "string" } }, ["url"]),
+  fn("search_files", "Search files", { pattern: { type: "string" }, root: { type: "string" } }),
+  fn("read_file", "Read file", { path: { type: "string" } }, ["path"]),
+  fn("edit_file", "Edit file", { path: { type: "string" }, find: { type: "string" }, replace: { type: "string" }, append: { type: "string" } }, ["path"]),
+  fn("manage_file", "Create/write file", { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
+  fn("move_rename", "Move/copy", { source: { type: "string" }, destination: { type: "string" }, operation: { type: "string" } }, ["source", "destination"]),
+  fn("delete_file", "Delete file", { path: { type: "string" } }, ["path"]),
+  fn("list_directory", "List folder", { path: { type: "string" } }),
+  fn("search_web", "Web search", { query: { type: "string" } }, ["query"]),
+  fn("scrape_url", "Fetch URL", { url: { type: "string" } }, ["url"]),
+  fn("run_shell", "Shell cmd", { command: { type: "string" } }, ["command"]),
+  fn("system_control", "Screenshot/volume", { control: { type: "string" } }, ["control"]),
+  fn("get_active_window", "Active window"),
+  fn("clipboard_ops", "Clipboard", { operation: { type: "string" }, text: { type: "string" } }, ["operation"]),
+  fn("send_email", "Send email", { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } }, ["to", "subject", "body"]),
+  fn("read_emails", "Read emails"),
+  fn("control_mouse", "Mouse", { operation: { type: "string" }, x: { type: "number" }, y: { type: "number" }, button: { type: "string" }, clicks: { type: "integer" }, amount: { type: "integer" }, origin_x: { type: "number" }, origin_y: { type: "number" } }, ["operation"]),
+  fn("control_keyboard", "Keyboard", { operation: { type: "string" }, text: { type: "string" }, keys: { type: "array", items: { type: "string" } } }, ["operation"]),
+  fn("manage_windows", "Windows", { operation: { type: "string" }, title: { type: "string" }, x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }, ["operation"]),
+  fn("manage_processes", "Processes", { operation: { type: "string" }, name: { type: "string" }, pid: { type: "integer" } }, ["operation"]),
+  fn("system_info", "System info", { type: { type: "string" } }),
+  fn("media_control", "Media", { command: { type: "string" } }, ["command"]),
+  fn("notification", "Notify", { title: { type: "string" }, message: { type: "string" }, duration: { type: "integer" } }, ["title", "message"]),
+  fn("ocr_screen", "OCR", { x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }),
+  fn("browser_control", "Browser", { operation: { type: "string" }, url: { type: "string" }, selector: { type: "string" }, text: { type: "string" }, script: { type: "string" }, direction: { type: "string" }, amount: { type: "integer" } }, ["operation"]),
 ]
 
 function App() {
@@ -101,15 +61,45 @@ function App() {
   ])
   const [input, setInput] = useState('')
   const [isProcessing, setIsProcessing] = useState(false)
+  const [toolStatus, setToolStatus] = useState('')
   const [currentMode, setCurrentMode] = useState('general')
-  const [conversationHistory, setConversationHistory] = useState([])
+  const conversationRef = useRef([])   // single source of truth for AI history (never rendered)
+  const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
   const MAX_TOOL_DEPTH = 6
+  const MAX_HISTORY_TURNS = 20
+  const abortRef = useRef(null)
+  const escTimerRef = useRef(null)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.ctrlKey && e.shiftKey && e.key === 'W') {
+        e.preventDefault()
+        window.electronAPI?.revertWallpaper()
+        return
+      }
+      if (e.key !== 'Escape') return
+      if (escTimerRef.current) {
+        clearTimeout(escTimerRef.current)
+        escTimerRef.current = null
+        if (abortRef.current) {
+          abortRef.current.abort()
+          abortRef.current = null
+        }
+        setIsProcessing(false)
+        setToolStatus('')
+      } else {
+        escTimerRef.current = setTimeout(() => { escTimerRef.current = null }, 500)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const addMessage = useCallback((role, text) => {
     setMessages(prev => [...prev, { role, text }])
@@ -120,11 +110,13 @@ function App() {
       const res = await fetch(BRIDGE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, data })
+        body: JSON.stringify({ action, data }),
+        signal: abortRef.current?.signal,
       })
       const json = await res.json()
       return json.message || json.output || "Action completed."
     } catch (e) {
+      if (e.name === 'AbortError') throw e
       return "Error: Could not connect to Python Bridge."
     }
   }
@@ -141,13 +133,15 @@ function App() {
     const res = await fetch(LLM_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
+      body: JSON.stringify(requestBody),
+      signal: abortRef.current?.signal,
     })
     if (res.ok) return res.json()
     const rawError = await res.text()
     if (res.status === 429) throw new Error("Rate limited. Please wait a moment and try again.")
-    if (res.status === 503) throw new Error("Service temporarily unavailable. Try again shortly.")
-    throw new Error(`Error ${res.status}: ${rawError}`)
+    let detail = rawError
+    try { detail = JSON.parse(rawError).detail || rawError } catch {}
+    throw new Error(`Error ${res.status}: ${detail}`)
   }
 
   const processTurn = async (localHistory, depth = 0, useTools = true) => {
@@ -176,11 +170,13 @@ function App() {
         const name = call.function?.name
         let args = {}
         try { args = JSON.parse(call.function?.arguments || '{}') } catch (e) { args = {} }
+        setToolStatus(name)
         let toolResult
         try { toolResult = await callBridge(name, args) }
         catch (e) { toolResult = `Error executing ${name}: ${e.message}` }
         newHistory.push({ role: 'tool', tool_call_id: call.id, name, content: String(toolResult) })
       }
+      setToolStatus('')
       return processTurn(newHistory, depth + 1, true)
     }
 
@@ -192,17 +188,40 @@ function App() {
     const text = input.trim()
     if (!text || isProcessing) return
     setInput('')
+
+    if (text === '/clear') {
+      // Wipe all history and kill any in-flight turn so a late response
+      // can't repopulate the context.
+      genRef.current++
+      abortRef.current?.abort()
+      abortRef.current = null
+      conversationRef.current = []
+      setMessages([{ role: 'ai', text: 'Your personal agent is operational. How can I help?' }])
+      setIsProcessing(false)
+      setToolStatus('')
+      return
+    }
+
     addMessage('user', text)
     setIsProcessing(true)
-    const updatedHistory = [...conversationHistory, { role: 'user', content: text }]
+    const gen = genRef.current
+    const rawHistory = [...conversationRef.current, { role: 'user', content: text }]
+    const updatedHistory = rawHistory.slice(-MAX_HISTORY_TURNS * 2)
+    abortRef.current = new AbortController()
     try {
       const result = await processTurn(updatedHistory, 0, shouldUseToolsForText(text))
-      setConversationHistory(result.history)
+      // Discard the result entirely if a /clear happened while we were waiting.
+      if (genRef.current !== gen) return
+      conversationRef.current = result.history.slice(-MAX_HISTORY_TURNS * 2)
       addMessage('ai', result.text)
     } catch (e) {
-      addMessage('ai', "Error: " + e.message)
+      if (e.name !== 'AbortError' && genRef.current === gen) addMessage('ai', "Error: " + e.message)
     } finally {
-      setIsProcessing(false)
+      if (genRef.current === gen) {
+        abortRef.current = null
+        setIsProcessing(false)
+        setToolStatus('')
+      }
     }
   }
 
@@ -244,11 +263,15 @@ function App() {
                 <div className="msg ai">
                   <div className="msg-meta"><span className="msg-who">Atlas</span></div>
                   <div className="msg-bubble">
-                    <div className="typing-indicator">
-                      <div className="typing-dot"></div>
-                      <div className="typing-dot"></div>
-                      <div className="typing-dot"></div>
-                    </div>
+                    {toolStatus ? (
+                      <span style={{ opacity: 0.7, fontSize: '0.85em' }}>Running {toolStatus}...</span>
+                    ) : (
+                      <div className="typing-indicator">
+                        <div className="typing-dot"></div>
+                        <div className="typing-dot"></div>
+                        <div className="typing-dot"></div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
