@@ -63,6 +63,7 @@ function App() {
   const [isProcessing, setIsProcessing] = useState(false)
   const [toolStatus, setToolStatus] = useState('')
   const [currentMode, setCurrentMode] = useState('general')
+  const [theme, setTheme] = useState('dark')
   const conversationRef = useRef([])   // single source of truth for AI history (never rendered)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
@@ -190,8 +191,6 @@ function App() {
     setInput('')
 
     if (text === '/clear') {
-      // Wipe all history and kill any in-flight turn so a late response
-      // can't repopulate the context.
       genRef.current++
       abortRef.current?.abort()
       abortRef.current = null
@@ -199,6 +198,16 @@ function App() {
       setMessages([{ role: 'ai', text: 'Your personal agent is operational. How can I help?' }])
       setIsProcessing(false)
       setToolStatus('')
+      return
+    }
+
+    if (text === '/light') {
+      setTheme('light')
+      return
+    }
+
+    if (text === '/dark') {
+      setTheme('dark')
       return
     }
 
@@ -238,7 +247,9 @@ function App() {
     <div className="app-shell">
       <div className="bg-layer">
         <Grainient
-          color1="#000000" color2="#3B82F6" color3="#A855F7"
+          color1={theme === 'light' ? '#ffffff' : '#000000'}
+          color2="#3B82F6"
+          color3={theme === 'light' ? '#06B6D4' : '#A855F7'}
           timeSpeed={0.25} colorBalance={0} warpStrength={1}
           warpFrequency={5} warpSpeed={2} warpAmplitude={50}
           blendAngle={0} blendSoftness={0.05} rotationAmount={500}
@@ -248,7 +259,7 @@ function App() {
         />
       </div>
 
-      <div className="ui-layer">
+      <div className="ui-layer" data-theme={theme}>
         <div id="main">
           {/* Left: Chat */}
           <div id="chat-column">
