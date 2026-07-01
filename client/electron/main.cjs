@@ -116,6 +116,14 @@ async function createWallpaperWindow() {
   // Inject into WorkerW before showing so there's no flash as a normal window
   await callBridge({ action: 'set_wallpaper_mode', data: { hwnd: getHwnd(), enable: true } })
   mainWindow.show()
+
+  // Re-fit to the desktop whenever monitors are connected/disconnected —
+  // bounds are otherwise frozen at launch-time display config (e.g. zoomed-looking
+  // content if a monitor that was present at launch gets unplugged later).
+  const refitBounds = () => mainWindow?.setBounds(getDesktopBounds())
+  screen.on('display-added', refitBounds)
+  screen.on('display-removed', refitBounds)
+  screen.on('display-metrics-changed', refitBounds)
 }
 
 // Revert: restore original Windows wallpaper and quit

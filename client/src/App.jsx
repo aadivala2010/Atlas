@@ -1,5 +1,4 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import * as faceapi from 'face-api.js'
 import Grainient from './components/Grainient/Grainient'
 import { SplineScene } from './components/ui/splite'
 import './App.css'
@@ -22,7 +21,11 @@ const SYSTEM_INSTRUCTION = `You are ATLAS, a desktop assistant for Aadi. You con
 
 RULES: Do it (don't ask). Confirm success. No C:\\Windows/System32/Program Files. Plain text. Today: __TODAY__
 
-Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, get_active_window`
+Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
+
+find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
+
+system_control controls: screenshot, volume_up, volume_down, volume_mute, volume_set (value 0-100), brightness_set (value 0-100), lock, sleep, shutdown, restart, cancel_shutdown, empty_recycle_bin`
 
 const fn = (n, d, p = {}, r = []) => ({ type: "function", function: { name: n, description: d, parameters: { type: "object", properties: p, required: r } } })
 const openRouterTools = [
@@ -40,7 +43,7 @@ const openRouterTools = [
   fn("search_web", "Web search", { query: { type: "string" } }, ["query"]),
   fn("scrape_url", "Fetch URL", { url: { type: "string" } }, ["url"]),
   fn("run_shell", "Shell cmd", { command: { type: "string" } }, ["command"]),
-  fn("system_control", "Screenshot/volume", { control: { type: "string" } }, ["control"]),
+  fn("system_control", "Screenshot/volume/brightness/power", { control: { type: "string" }, value: { type: "integer" } }, ["control"]),
   fn("get_active_window", "Active window"),
   fn("clipboard_ops", "Clipboard", { operation: { type: "string" }, text: { type: "string" } }, ["operation"]),
   fn("send_email", "Send email", { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } }, ["to", "subject", "body"]),
@@ -54,6 +57,12 @@ const openRouterTools = [
   fn("notification", "Notify", { title: { type: "string" }, message: { type: "string" }, duration: { type: "integer" } }, ["title", "message"]),
   fn("ocr_screen", "OCR", { x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }),
   fn("browser_control", "Browser", { operation: { type: "string" }, url: { type: "string" }, selector: { type: "string" }, text: { type: "string" }, script: { type: "string" }, direction: { type: "string" }, amount: { type: "integer" } }, ["operation"]),
+  fn("archive_ops", "Zip/unzip files", { operation: { type: "string" }, source: { type: "string" }, destination: { type: "string" } }, ["operation", "source"]),
+  fn("organize_folder", "Sort a folder's files into Images/Documents/Videos/etc subfolders", { path: { type: "string" } }),
+  fn("print_file", "Send a file to the default printer", { path: { type: "string" } }, ["path"]),
+  fn("notes_ops", "Persistent to-do/notes list: add, list, complete, delete", { operation: { type: "string" }, text: { type: "string" }, id: { type: "string" } }, ["operation"]),
+  fn("reminder_ops", "Set/list/cancel a reminder that fires as a notification later", { operation: { type: "string" }, message: { type: "string" }, minutes: { type: "number" }, seconds: { type: "number" }, id: { type: "string" } }, ["operation"]),
+  fn("find_duplicates", "Find (and optionally delete) duplicate files by content hash", { path: { type: "string" }, delete: { type: "boolean" }, min_size: { type: "integer" } }),
 ]
 
 function App() {
@@ -65,14 +74,10 @@ function App() {
   const [toolStatus, setToolStatus] = useState('')
   const [currentMode, setCurrentMode] = useState('general')
   const [theme, setTheme] = useState('dark')
-  const [headTracking, setHeadTracking] = useState(false)
   const conversationRef = useRef([])   // single source of truth for AI history (never rendered)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
-  const videoRef = useRef(null)
-  const canvasRef = useRef(null)
-  const headTrackingRef = useRef(false)
   const MAX_TOOL_DEPTH = 6
   const MAX_HISTORY_TURNS = 20
   const abortRef = useRef(null)
@@ -81,6 +86,10 @@ function App() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
+
+  useEffect(() => {
+    inputRef.current?.focus()
+  }, [])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -216,15 +225,6 @@ function App() {
       return
     }
 
-    if (text === '/head') {
-      if (!headTracking) {
-        initHeadTracking()
-      } else {
-        stopHeadTracking()
-      }
-      return
-    }
-
     addMessage('user', text)
     setIsProcessing(true)
     const gen = genRef.current
@@ -244,6 +244,7 @@ function App() {
         abortRef.current = null
         setIsProcessing(false)
         setToolStatus('')
+        inputRef.current?.focus()
       }
     }
   }
@@ -255,63 +256,6 @@ function App() {
   const autoResize = (e) => {
     e.target.style.height = 'auto'
     e.target.style.height = Math.min(e.target.scrollHeight, 96) + 'px'
-  }
-
-  const initHeadTracking = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } })
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream
-        videoRef.current.play()
-      }
-      const modelUrl = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/'
-      await faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl)
-      await faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl)
-      headTrackingRef.current = true
-      setHeadTracking(true)
-      detectHead()
-    } catch (e) {
-      addMessage('ai', `Head tracking error: ${e.message}. Camera access denied or unavailable.`)
-    }
-  }
-
-  const stopHeadTracking = () => {
-    headTrackingRef.current = false
-    setHeadTracking(false)
-    if (videoRef.current?.srcObject) {
-      videoRef.current.srcObject.getTracks().forEach(t => t.stop())
-    }
-  }
-
-  const detectHead = async () => {
-    if (!headTrackingRef.current || !videoRef.current) return
-    try {
-      const detection = await faceapi.detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions())
-      if (detection) {
-        const { x, y, width, height } = detection.detection.box
-        const centerX = x + width / 2
-        const centerY = y + height / 2
-        // Map face center (0-320, 0-240) to screen coords relative to robot column
-        const robotCol = document.getElementById('robot-column')
-        if (robotCol) {
-          const rect = robotCol.getBoundingClientRect()
-          const offsetX = (centerX / 320) * rect.width
-          const offsetY = (centerY / 240) * rect.height
-          const mouseX = rect.left + offsetX
-          const mouseY = rect.top + offsetY
-          // Simulate mouse move on the canvas
-          const evt = new MouseEvent('mousemove', {
-            bubbles: true,
-            clientX: mouseX,
-            clientY: mouseY,
-          })
-          robotCol.dispatchEvent(evt)
-        }
-      }
-    } catch (e) {
-      console.error('[head tracking]', e)
-    }
-    if (headTrackingRef.current) requestAnimationFrame(detectHead)
   }
 
   return (
@@ -390,8 +334,6 @@ function App() {
           </div>
         </div>
       </div>
-      <video ref={videoRef} style={{ display: 'none' }} width="320" height="240" />
-      <canvas ref={canvasRef} style={{ display: 'none' }} />
     </div>
   )
 }

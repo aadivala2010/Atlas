@@ -3,11 +3,11 @@ ATLAS Bridge v2.0 - Final Version
 Full PC Control, Better File/Folder Finding
 """
 
-import os, subprocess, smtplib, imaplib, email, glob, shutil, re, base64, json, time, webbrowser, ctypes, ctypes.wintypes
+import os, subprocess, smtplib, imaplib, email, shutil, re, base64, json, time, webbrowser, ctypes, ctypes.wintypes
+import threading, zipfile, uuid, hashlib
 import requests
 from pathlib import Path
 from email.mime.text import MIMEText
-from urllib.parse import quote, urlparse, parse_qs
 
 # ── Win32 helpers for wallpaper mode ──────────────────────────────────────────
 _user32 = ctypes.windll.user32
@@ -44,7 +44,7 @@ from pydantic import BaseModel
 
 import pyautogui
 from ddgs import DDGS
-from env_config import load_dotenv, require_env
+from env_config import load_dotenv
 
 # ── Optional imports ──────────────────────────────────────────────────────────
 try:
@@ -114,11 +114,17 @@ try:
 except ImportError:
     HAS_PLAYWRIGHT = False
 
+try:
+    from pycaw.pycaw import AudioUtilities
+    HAS_PYCAW = True
+except ImportError:
+    HAS_PYCAW = False
+
 # ── Configuration ─────────────────────────────────────────────────────────────
 load_dotenv()
 
-EMAIL_ADDRESS   = os.getenv("EMAIL_ADDRESS") or require_env("ATLAS_EMAIL")
-EMAIL_PASSWORD  = os.getenv("EMAIL_PASSWORD") or require_env("ATLAS_PASSWORD")
+EMAIL_ADDRESS   = os.getenv("EMAIL_ADDRESS") or os.getenv("ATLAS_EMAIL", "")
+EMAIL_PASSWORD  = os.getenv("EMAIL_PASSWORD") or os.getenv("ATLAS_PASSWORD", "")
 HOME_BASE       = os.getenv("HOME_BASE", str(Path(__file__).resolve().parent))
 USER_ROOT       = os.getenv("USER_ROOT", str(Path.home()))
 
@@ -156,6 +162,46 @@ _GEMINI_MODELS = [
 _pw_instance = None
 _pw_browser = None
 _pw_page = None
+
+# ── Reminders ─────────────────────────────────────────────────────────────────
+# In-memory only — reminders are lost if the bridge restarts. Fired as a toast
+# notification by a background thread polling every 5s.
+_reminders = []
+_reminders_lock = threading.Lock()
+
+def _reminder_worker():
+    while True:
+        time.sleep(5)
+        now = time.time()
+        due = []
+        with _reminders_lock:
+            still_pending = []
+            for r in _reminders:
+                (due if r["fire_at"] <= now else still_pending).append(r)
+            _reminders[:] = still_pending
+        for r in due:
+            print(f"[reminder] {r['message']}")
+            if HAS_TOAST:
+                try:
+                    ToastNotifier().show_toast("Atlas Reminder", r["message"], duration=15, threaded=True)
+                except Exception as e:
+                    print(f"[reminder] toast failed: {e}")
+
+threading.Thread(target=_reminder_worker, daemon=True).start()
+
+# ── Notes / to-do list ────────────────────────────────────────────────────────
+NOTES_PATH = os.path.join(HOME_BASE, "atlas_notes.json")
+
+def _load_notes():
+    try:
+        with open(NOTES_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+def _save_notes(notes):
+    with open(NOTES_PATH, "w", encoding="utf-8") as f:
+        json.dump(notes, f, indent=2)
 
 class LLMRequest(BaseModel):
     system: str = ""
@@ -339,6 +385,16 @@ async def execute_action(req: CommandRequest):
                 for page in reader.pages[:5]:
                     text += page.extract_text() or ""
                 return {"status": "success", "output": text[:6000]}
+            elif ext in (".xlsx", ".xlsm") and HAS_XLSX:
+                wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+                lines = []
+                for sheet in wb.worksheets:
+                    lines.append(f"[{sheet.title}]")
+                    for row in sheet.iter_rows(max_row=200, values_only=True):
+                        if any(c is not None for c in row):
+                            lines.append("\t".join("" if c is None else str(c) for c in row))
+                wb.close()
+                return {"status": "success", "output": "\n".join(lines)[:8000]}
             else:
                 return {"status": "error", "message": f"Cannot read {ext} files"}
 
@@ -349,6 +405,14 @@ async def execute_action(req: CommandRequest):
             if not is_safe_path(path):
                 return {"status": "error", "message": "Access denied"}
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            if Path(path).suffix.lower() == ".docx":
+                if not HAS_DOCX:
+                    return {"status": "error", "message": "python-docx not installed"}
+                doc = DocxDocument()
+                for para in content.split("\n"):
+                    doc.add_paragraph(para)
+                doc.save(path)
+                return {"status": "success", "message": f"Document written: {path}"}
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
             return {"status": "success", "message": f"File written: {path}"}
@@ -372,6 +436,168 @@ async def execute_action(req: CommandRequest):
                 return {"status": "error", "message": "Access denied"}
             os.makedirs(path, exist_ok=True)
             return {"status": "success", "message": f"Created folder: {path}"}
+
+        # ── 5c. ORGANIZE FOLDER ──────────────────────────────────────────────
+        elif action == "organize_folder":
+            path = resolve_path(data.get("path", os.path.join(USER_ROOT, "Downloads")))
+            if not os.path.isdir(path):
+                return {"status": "error", "message": f"Not a folder: {path}"}
+            if not is_safe_path(path):
+                return {"status": "error", "message": "Access denied"}
+            categories = {
+                "Images": [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg", ".webp", ".heic"],
+                "Documents": [".pdf", ".doc", ".docx", ".txt", ".md", ".csv", ".xlsx", ".xls", ".ppt", ".pptx"],
+                "Videos": [".mp4", ".mov", ".avi", ".mkv", ".webm"],
+                "Audio": [".mp3", ".wav", ".flac", ".m4a", ".aac"],
+                "Archives": [".zip", ".rar", ".7z", ".tar", ".gz"],
+                "Installers": [".exe", ".msi"],
+            }
+            ext_to_category = {ext: cat for cat, exts in categories.items() for ext in exts}
+            moved = 0
+            for fname in os.listdir(path):
+                full = os.path.join(path, fname)
+                if not os.path.isfile(full):
+                    continue
+                ext = Path(fname).suffix.lower()
+                category = ext_to_category.get(ext, "Other")
+                dest_dir = os.path.join(path, category)
+                os.makedirs(dest_dir, exist_ok=True)
+                dest = os.path.join(dest_dir, fname)
+                if os.path.exists(dest):
+                    continue
+                shutil.move(full, dest)
+                moved += 1
+            return {"status": "success", "message": f"Organized {moved} file(s) in {path}"}
+
+        # ── 5d. FIND / DELETE DUPLICATE FILES ────────────────────────────────
+        elif action == "find_duplicates":
+            raw_path = data.get("path")
+            if raw_path:
+                roots = [resolve_path(raw_path)]
+            else:
+                # Personal-content folders only by default. The rest of the home
+                # directory (.cache, .codex, AppData, node_modules, venvs, ...) is
+                # full of tool/package files that are *supposed* to be duplicated
+                # across installs — that's not what "find duplicate files on my
+                # laptop" means to a person. Pass an explicit `path` to scan elsewhere.
+                candidates = ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"]
+                roots = [os.path.join(USER_ROOT, c) for c in candidates]
+            roots = [r for r in roots if os.path.isdir(r)]
+            delete = bool(data.get("delete", False))
+            min_size = int(data.get("min_size", 1024))  # skip trivial files (icons, __init__.py, etc.)
+            max_files = int(data.get("max_files", 50000))
+            if not roots:
+                return {"status": "error", "message": f"No valid folder to scan: {raw_path or '(default content folders)'}"}
+            if delete and any(not is_safe_path(r) for r in roots):
+                return {"status": "error", "message": "Access denied"}
+
+            # Dot-folders (.cache, .git, .vscode, ...) and known tool/system dirs are
+            # pruned by exact name match, not skipped if today still hits or substring
+            # — avoids both false-skips (a real folder merely containing "appdata" in
+            # its name) and the need to special-case every tool's cache dir by hand.
+            skip_dir_names = {"node_modules", "appdata", "$recycle.bin", "program files",
+                               "programdata", "windows", "system32", "__pycache__"}
+
+            def _prune(dirnames):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in skip_dir_names]
+
+            by_size = {}
+            scanned = 0
+            truncated = False
+            for root in roots:
+                if truncated:
+                    break
+                for dirpath, dirnames, filenames in os.walk(root):
+                    _prune(dirnames)
+                    for fname in filenames:
+                        full = os.path.join(dirpath, fname)
+                        try:
+                            size = os.path.getsize(full)
+                        except OSError:
+                            continue
+                        if size < min_size:
+                            continue
+                        by_size.setdefault(size, []).append(full)
+                        scanned += 1
+                        if scanned >= max_files:
+                            truncated = True
+                            break
+                    if truncated:
+                        break
+
+            def _hash_file(path, chunk=1 << 20):
+                h = hashlib.md5()
+                with open(path, "rb") as f:
+                    while True:
+                        block = f.read(chunk)
+                        if not block:
+                            break
+                        h.update(block)
+                return h.hexdigest()
+
+            groups = {}
+            for size, paths in by_size.items():
+                if len(paths) < 2:
+                    continue
+                for p in paths:
+                    try:
+                        h = _hash_file(p)
+                    except OSError:
+                        continue  # vanished or unreadable mid-scan — skip it
+                    groups.setdefault((size, h), []).append(p)
+
+            # Files can be created/deleted by other processes during a multi-minute
+            # scan (e.g. app cache, rotating backups) — re-check existence before
+            # touching mtime/deleting anything below.
+            dup_groups = []
+            for (size, _h), paths in groups.items():
+                live = [p for p in paths if os.path.exists(p)]
+                if len(live) > 1:
+                    dup_groups.append((size, live))
+            reclaimable = sum(size * (len(paths) - 1) for size, paths in dup_groups)
+
+            if not dup_groups:
+                return {"status": "success", "message": f"No duplicates found in {', '.join(roots)} (scanned {scanned} files)."}
+
+            # Biggest space-savers first, so a truncated view still shows what matters.
+            dup_groups.sort(key=lambda g: g[0] * (len(g[1]) - 1), reverse=True)
+
+            header = (f"Found {len(dup_groups)} duplicate group(s), ~{reclaimable / (1024*1024):.1f}MB reclaimable "
+                      f"(scanned {scanned} files in {', '.join(roots)})"
+                      f"{' [scan truncated — raise max_files for a full scan]' if truncated else ''}.")
+            lines = [header]
+            deleted = 0
+            shown = 0
+            SHOW_LIMIT = 100
+            for _size, paths in dup_groups:
+                try:
+                    paths.sort(key=lambda p: os.path.getmtime(p))  # keep the oldest copy
+                except OSError:
+                    continue  # a file vanished between the existence check and now
+                keep, extras = paths[0], paths[1:]
+                if shown < SHOW_LIMIT:
+                    lines.append(f"KEEP: {keep}")
+                shown += 1
+                for p in extras:
+                    if delete:
+                        try:
+                            if HAS_TRASH:
+                                send2trash(p)
+                            else:
+                                os.remove(p)
+                            deleted += 1
+                            if shown <= SHOW_LIMIT:
+                                lines.append(f"  DELETED: {p}")
+                        except OSError as e:
+                            if shown <= SHOW_LIMIT:
+                                lines.append(f"  FAILED: {p} ({e})")
+                    elif shown <= SHOW_LIMIT:
+                        lines.append(f"  DUPLICATE: {p}")
+            if shown > SHOW_LIMIT:
+                lines.append(f"... and {shown - SHOW_LIMIT} more duplicate group(s) not shown (smallest space savings).")
+            if delete:
+                lines.insert(1, f"Deleted {deleted} file(s)" + (" (sent to Recycle Bin)." if HAS_TRASH else " permanently."))
+            return {"status": "success", "output": "\n".join(lines)}
 
         # ── 6. OPEN APP ──────────────────────────────────────────────────────
         elif action == "open_app":
@@ -439,8 +665,6 @@ async def execute_action(req: CommandRequest):
 
             # Check alias map (exact then fuzzy)
             matched = apps.get(target_lower)
-            if matched is None and target_lower in apps:
-                matched = apps[target_lower]  # handles None entry for claude
             if matched is None:
                 # fuzzy: check if any alias is a substring of what gemini sent
                 for alias, exe in apps.items():
@@ -609,6 +833,17 @@ async def execute_action(req: CommandRequest):
 
             return {"status": "error", "message": f"Could not find anything named '{name}' on your computer."}
 
+        # ── 6b-2. PRINT FILE ──────────────────────────────────────────────────
+        elif action == "print_file":
+            path = resolve_path(data.get("path", ""))
+            if not os.path.isfile(path):
+                return {"status": "error", "message": f"File not found: {path}"}
+            try:
+                os.startfile(path, "print")
+                return {"status": "success", "message": f"Sent to printer: {path}"}
+            except OSError as e:
+                return {"status": "error", "message": f"Could not print {path}: {e} (no 'print' handler registered for this file type)"}
+
         # ── 6c. OPEN WEBSITE (/web prefix) ───────────────────────────────────
         elif action == "open_web":
             raw = data.get("url", "").strip()
@@ -711,6 +946,8 @@ async def execute_action(req: CommandRequest):
 
         # ── 9. SEND EMAIL ────────────────────────────────────────────────────
         elif action == "send_email":
+            if not EMAIL_ADDRESS or not EMAIL_PASSWORD:
+                return {"status": "error", "message": "Email not configured. Set EMAIL_ADDRESS/EMAIL_PASSWORD in .env"}
             to = data.get("to")
             subject = data.get("subject")
             body = data.get("body")
@@ -725,6 +962,8 @@ async def execute_action(req: CommandRequest):
 
         # ── 10. READ EMAILS ───────────────────────────────────────────────────
         elif action == "read_emails":
+            if not EMAIL_ADDRESS or not EMAIL_PASSWORD:
+                return {"status": "error", "message": "Email not configured. Set EMAIL_ADDRESS/EMAIL_PASSWORD in .env"}
             mail = imaplib.IMAP4_SSL("imap.gmail.com")
             mail.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
             mail.select('"[Gmail]/All Mail"', readonly=True)
@@ -760,6 +999,42 @@ async def execute_action(req: CommandRequest):
             elif ctrl == "volume_mute":
                 pyautogui.press('volumemute')
                 return {"status": "success", "message": "Volume muted"}
+            elif ctrl == "volume_set":
+                if not HAS_PYCAW:
+                    return {"status": "error", "message": "pycaw not installed. Run: pip install pycaw comtypes"}
+                pct = max(0, min(100, int(data.get("value", 50))))
+                AudioUtilities.GetSpeakers().EndpointVolume.SetMasterVolumeLevelScalar(pct / 100.0, None)
+                return {"status": "success", "message": f"Volume set to {pct}%"}
+            elif ctrl == "brightness_set":
+                pct = max(0, min(100, int(data.get("value", 50))))
+                result = subprocess.run(
+                    ["powershell", "-Command",
+                     f"(Get-WmiObject -Namespace root/wmi -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{pct})"],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if result.returncode != 0:
+                    return {"status": "error", "message": f"Brightness control not supported on this display: {result.stderr.strip()[:200]}"}
+                return {"status": "success", "message": f"Brightness set to {pct}%"}
+            elif ctrl == "lock":
+                _user32.LockWorkStation()
+                return {"status": "success", "message": "Workstation locked"}
+            elif ctrl == "sleep":
+                ctypes.windll.powrprof.SetSuspendState(False, True, False)
+                return {"status": "success", "message": "Sleeping"}
+            elif ctrl == "shutdown":
+                subprocess.run(["shutdown", "/s", "/t", "5"])
+                return {"status": "success", "message": "Shutting down in 5 seconds"}
+            elif ctrl == "restart":
+                subprocess.run(["shutdown", "/r", "/t", "5"])
+                return {"status": "success", "message": "Restarting in 5 seconds"}
+            elif ctrl == "cancel_shutdown":
+                subprocess.run(["shutdown", "/a"])
+                return {"status": "success", "message": "Pending shutdown/restart cancelled"}
+            elif ctrl == "empty_recycle_bin":
+                SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND = 0x1, 0x2, 0x4
+                ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND)
+                return {"status": "success", "message": "Recycle Bin emptied"}
+            return {"status": "error", "message": f"Unknown control: {ctrl}"}
 
         # ── 12. CLIPBOARD ────────────────────────────────────────────────────
         elif action == "clipboard_ops":
@@ -771,6 +1046,40 @@ async def execute_action(req: CommandRequest):
             else:
                 pyperclip.copy(data.get("text", ""))
                 return {"status": "success", "message": "Copied"}
+
+        # ── 12b. NOTES / TO-DO LIST ──────────────────────────────────────────
+        elif action == "notes_ops":
+            op = data.get("operation", "list").lower()
+            notes = _load_notes()
+            if op == "add":
+                text = data.get("text", "").strip()
+                if not text:
+                    return {"status": "error", "message": "No note text provided"}
+                note = {"id": uuid.uuid4().hex[:8], "text": text, "done": False}
+                notes.append(note)
+                _save_notes(notes)
+                return {"status": "success", "message": f"Added note [{note['id']}]: {text}"}
+            elif op == "list":
+                if not notes:
+                    return {"status": "success", "output": "No notes."}
+                lines = [f"[{n['id']}] {'x' if n['done'] else ' '} {n['text']}" for n in notes]
+                return {"status": "success", "output": "\n".join(lines)}
+            elif op == "complete":
+                note_id = data.get("id", "")
+                for n in notes:
+                    if n["id"] == note_id:
+                        n["done"] = True
+                        _save_notes(notes)
+                        return {"status": "success", "message": f"Completed: {n['text']}"}
+                return {"status": "error", "message": f"No note with id '{note_id}'"}
+            elif op == "delete":
+                note_id = data.get("id", "")
+                kept = [n for n in notes if n["id"] != note_id]
+                if len(kept) == len(notes):
+                    return {"status": "error", "message": f"No note with id '{note_id}'"}
+                _save_notes(kept)
+                return {"status": "success", "message": f"Deleted note '{note_id}'"}
+            return {"status": "error", "message": f"Unknown notes operation: {op}"}
 
         # ── 13. ACTIVE WINDOW ────────────────────────────────────────────────
         elif action == "get_active_window":
@@ -790,7 +1099,7 @@ async def execute_action(req: CommandRequest):
                 return {"status": "error", "message": "Access denied to source or destination"}
             if op == "copy":
                 if os.path.isdir(source):
-                    shutil.copytree(source, dest)
+                    shutil.copytree(source, dest, dirs_exist_ok=True)
                 else:
                     shutil.copy2(source, dest)
                 return {"status": "success", "message": f"Copied to {dest}"}
@@ -814,6 +1123,46 @@ async def execute_action(req: CommandRequest):
             else:
                 os.remove(path)
                 return {"status": "success", "message": f"Deleted: {path}"}
+
+        # ── 15b. ARCHIVE (ZIP/UNZIP) ─────────────────────────────────────────
+        elif action == "archive_ops":
+            op = data.get("operation", "").lower()
+            if op == "zip":
+                sources = data.get("source", [])
+                if isinstance(sources, str):
+                    sources = [sources]
+                sources = [resolve_path(s) for s in sources]
+                dest = resolve_path(data.get("destination", "archive.zip"))
+                if not is_safe_path(dest):
+                    return {"status": "error", "message": "Access denied"}
+                missing = [s for s in sources if not os.path.exists(s)]
+                if missing:
+                    return {"status": "error", "message": f"Not found: {', '.join(missing)}"}
+                os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+                with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for src in sources:
+                        if os.path.isdir(src):
+                            base = os.path.basename(src.rstrip("\\/"))
+                            for dirpath, _, filenames in os.walk(src):
+                                for fname in filenames:
+                                    full = os.path.join(dirpath, fname)
+                                    arcname = os.path.join(base, os.path.relpath(full, src))
+                                    zf.write(full, arcname)
+                        else:
+                            zf.write(src, os.path.basename(src))
+                return {"status": "success", "message": f"Zipped {len(sources)} item(s) to {dest}"}
+            elif op == "unzip":
+                source = resolve_path(data.get("source", ""))
+                dest = resolve_path(data.get("destination", os.path.splitext(source)[0]))
+                if not os.path.exists(source):
+                    return {"status": "error", "message": f"Not found: {source}"}
+                if not is_safe_path(dest):
+                    return {"status": "error", "message": "Access denied"}
+                os.makedirs(dest, exist_ok=True)
+                with zipfile.ZipFile(source, "r") as zf:
+                    zf.extractall(dest)
+                return {"status": "success", "message": f"Unzipped to {dest}"}
+            return {"status": "error", "message": f"Unknown archive operation: {op}"}
 
         # ── 16. EDIT FILE ────────────────────────────────────────────────────
         elif action == "edit_file":
@@ -875,6 +1224,7 @@ async def execute_action(req: CommandRequest):
             elif op == "pixel_color":
                 color = pyautogui.pixel(x, y)
                 return {"status": "success", "output": f"Color at ({x}, {y}): rgb{color}"}
+            return {"status": "error", "message": f"Unknown mouse operation: {op}"}
 
         # ── 18. KEYBOARD CONTROL ──────────────────────────────────────────────
         elif action == "control_keyboard":
@@ -896,6 +1246,7 @@ async def execute_action(req: CommandRequest):
             elif op == "key_up":
                 pyautogui.keyUp(text)
                 return {"status": "success", "message": f"Released key: {text}"}
+            return {"status": "error", "message": f"Unknown keyboard operation: {op}"}
 
         # ── 19. WINDOW MANAGEMENT ────────────────────────────────────────────
         elif action == "manage_windows":
@@ -945,6 +1296,7 @@ async def execute_action(req: CommandRequest):
                 return {"status": "success", "message": f"Moved: {title}"}
             elif op == "get_info":
                 return {"status": "success", "output": f"Window: {win.title}\nPosition: ({win.left}, {win.top})\nSize: {win.width}x{win.height}\nMinimized: {win.isMinimized}\nMaximized: {win.isMaximized}\nActive: {win.isActive}"}
+            return {"status": "error", "message": f"Unknown window operation: {op}"}
 
         # ── 20. PROCESS MANAGEMENT ──────────────────────────────────────────
         elif action == "manage_processes":
@@ -990,6 +1342,7 @@ async def execute_action(req: CommandRequest):
                     return {"status": "success", "message": f"Killed PID {pid}"}
                 except Exception as e:
                     return {"status": "error", "message": f"Failed to kill PID {pid}: {str(e)}"}
+            return {"status": "error", "message": f"Unknown process operation: {op}"}
 
         # ── 21. SYSTEM INFO ──────────────────────────────────────────────────
         elif action == "system_info":
@@ -1074,6 +1427,41 @@ async def execute_action(req: CommandRequest):
             except Exception as e:
                 return {"status": "error", "message": f"Notification failed: {str(e)}"}
 
+        # ── 23b. REMINDERS / TIMERS ──────────────────────────────────────────
+        elif action == "reminder_ops":
+            op = data.get("operation", "set").lower()
+            if op == "set":
+                message = data.get("message", "").strip()
+                if not message:
+                    return {"status": "error", "message": "No reminder message provided"}
+                minutes = data.get("minutes")
+                seconds = data.get("seconds")
+                delay = (float(minutes) * 60 if minutes is not None else 0) + (float(seconds) if seconds is not None else 0)
+                if delay <= 0:
+                    return {"status": "error", "message": "Provide minutes and/or seconds greater than 0"}
+                reminder = {"id": uuid.uuid4().hex[:8], "message": message, "fire_at": time.time() + delay}
+                with _reminders_lock:
+                    _reminders.append(reminder)
+                return {"status": "success", "message": f"Reminder [{reminder['id']}] set for {delay:.0f}s from now: {message}"}
+            elif op == "list":
+                with _reminders_lock:
+                    pending = sorted(_reminders, key=lambda r: r["fire_at"])
+                if not pending:
+                    return {"status": "success", "output": "No pending reminders."}
+                now = time.time()
+                lines = [f"[{r['id']}] in {max(0, int(r['fire_at'] - now))}s: {r['message']}" for r in pending]
+                return {"status": "success", "output": "\n".join(lines)}
+            elif op == "cancel":
+                reminder_id = data.get("id", "")
+                with _reminders_lock:
+                    before = len(_reminders)
+                    _reminders[:] = [r for r in _reminders if r["id"] != reminder_id]
+                    after = len(_reminders)
+                if before == after:
+                    return {"status": "error", "message": f"No reminder with id '{reminder_id}'"}
+                return {"status": "success", "message": f"Cancelled reminder '{reminder_id}'"}
+            return {"status": "error", "message": f"Unknown reminder operation: {op}"}
+
         # ── 24. BROWSER CONTROL (Playwright) ────────────────────────────────
         elif action == "browser_control":
             if not HAS_PLAYWRIGHT:
@@ -1085,28 +1473,26 @@ async def execute_action(req: CommandRequest):
                 global _pw_instance, _pw_browser, _pw_page
                 if _pw_browser is None or not _pw_browser.is_connected():
                     _pw_instance = await async_playwright().start()
-                    _pw_browser = await _pw_instance.chromium.launch(headless=False, channel="chrome")
+                    try:
+                        _pw_browser = await _pw_instance.chromium.launch(headless=False, channel="chrome")
+                    except Exception:
+                        # Installed Chrome channel unavailable — fall back to bundled Chromium
+                        _pw_browser = await _pw_instance.chromium.launch(headless=False)
                 if _pw_page is None or _pw_page.is_closed():
                     _pw_page = await _pw_browser.new_page()
                 return _pw_page
 
-            import asyncio
-            loop = asyncio.get_event_loop()
-
+            # NOTE: this endpoint is already running inside the FastAPI/uvicorn event
+            # loop, so these must be awaited directly — never wrapped in run_until_complete.
             if op == "navigate":
                 url = data.get("url", "")
-                async def _nav():
-                    page = await _ensure_browser()
-                    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                    return page.url
-                final_url = loop.run_until_complete(_nav())
-                return {"status": "success", "message": f"Navigated to {final_url}"}
+                page = await _ensure_browser()
+                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                return {"status": "success", "message": f"Navigated to {page.url}"}
 
             elif op == "get_text":
-                async def _get_text():
-                    page = await _ensure_browser()
-                    return await page.inner_text("body")
-                text = loop.run_until_complete(_get_text())
+                page = await _ensure_browser()
+                text = await page.inner_text("body")
                 return {"status": "success", "output": text[:8000]}
 
             elif op == "get_url":
@@ -1117,88 +1503,64 @@ async def execute_action(req: CommandRequest):
             elif op == "click":
                 selector = data.get("selector", "")
                 text_match = data.get("text", "")
-                async def _click():
-                    page = await _ensure_browser()
-                    if text_match:
-                        await page.get_by_text(text_match, exact=False).first.click(timeout=10000)
-                    else:
-                        await page.click(selector, timeout=10000)
-                loop.run_until_complete(_click())
-                return {"status": "success", "message": f"Clicked element"}
+                page = await _ensure_browser()
+                if text_match:
+                    await page.get_by_text(text_match, exact=False).first.click(timeout=10000)
+                else:
+                    await page.click(selector, timeout=10000)
+                return {"status": "success", "message": "Clicked element"}
 
             elif op == "type":
                 selector = data.get("selector", "")
                 text = data.get("text", "")
-                async def _type():
-                    page = await _ensure_browser()
-                    await page.fill(selector, text)
-                loop.run_until_complete(_type())
+                page = await _ensure_browser()
+                await page.fill(selector, text)
                 return {"status": "success", "message": f"Typed text into {selector}"}
 
             elif op == "scroll":
                 direction = data.get("direction", "down")
                 amount = data.get("amount", 500)
-                async def _scroll():
-                    page = await _ensure_browser()
-                    delta = amount if direction == "down" else -amount
-                    await page.evaluate(f"window.scrollBy(0, {delta})")
-                loop.run_until_complete(_scroll())
+                page = await _ensure_browser()
+                delta = amount if direction == "down" else -amount
+                await page.evaluate(f"window.scrollBy(0, {delta})")
                 return {"status": "success", "message": f"Scrolled {direction}"}
 
             elif op == "screenshot":
-                async def _ss():
-                    page = await _ensure_browser()
-                    buf = await page.screenshot(type="png")
-                    return base64.b64encode(buf).decode()
-                b64 = loop.run_until_complete(_ss())
-                return {"status": "success", "output": b64, "mime": "image/png"}
+                page = await _ensure_browser()
+                buf = await page.screenshot(type="png")
+                return {"status": "success", "output": base64.b64encode(buf).decode(), "mime": "image/png"}
 
             elif op == "go_back":
-                async def _back():
-                    page = await _ensure_browser()
-                    await page.go_back()
-                loop.run_until_complete(_back())
+                page = await _ensure_browser()
+                await page.go_back()
                 return {"status": "success", "message": "Went back"}
 
             elif op == "go_forward":
-                async def _fwd():
-                    page = await _ensure_browser()
-                    await page.go_forward()
-                loop.run_until_complete(_fwd())
+                page = await _ensure_browser()
+                await page.go_forward()
                 return {"status": "success", "message": "Went forward"}
 
             elif op == "evaluate":
                 script = data.get("script", "")
-                async def _eval():
-                    page = await _ensure_browser()
-                    return str(await page.evaluate(script))
-                result = loop.run_until_complete(_eval())
-                return {"status": "success", "output": result}
+                page = await _ensure_browser()
+                result = await page.evaluate(script)
+                return {"status": "success", "output": str(result)}
 
             elif op == "find_elements":
                 selector = data.get("selector", "")
-                async def _find():
-                    page = await _ensure_browser()
-                    els = await page.query_selector_all(selector)
-                    texts = []
-                    for el in els[:20]:
-                        t = await el.inner_text()
-                        texts.append(t.strip())
-                    return texts
-                texts = loop.run_until_complete(_find())
+                page = await _ensure_browser()
+                els = await page.query_selector_all(selector)
+                texts = [(await el.inner_text()).strip() for el in els[:20]]
                 return {"status": "success", "output": "\n".join(texts)}
 
             elif op == "close":
-                async def _close():
-                    global _pw_browser, _pw_page, _pw_instance
-                    if _pw_page and not _pw_page.is_closed():
-                        await _pw_page.close()
-                    if _pw_browser:
-                        await _pw_browser.close()
-                    if _pw_instance:
-                        await _pw_instance.stop()
-                    _pw_page = _pw_browser = _pw_instance = None
-                loop.run_until_complete(_close())
+                if _pw_page and not _pw_page.is_closed():
+                    await _pw_page.close()
+                if _pw_browser:
+                    await _pw_browser.close()
+                if _pw_instance:
+                    await _pw_instance.stop()
+                _pw_page = _pw_browser = _pw_instance = None
                 return {"status": "success", "message": "Browser closed"}
 
             return {"status": "error", "message": f"Unknown browser operation: {op}"}
@@ -1260,4 +1622,7 @@ async def execute_action(req: CommandRequest):
 if __name__ == "__main__":
     import uvicorn
     print("ATLAS Bridge starting on http://localhost:5000")
-    uvicorn.run(app, host="0.0.0.0", port=5000)
+    # Bound to loopback only — this endpoint can run shell commands, control the
+    # mouse/keyboard, and delete files. Exposing it on 0.0.0.0 would let anyone
+    # on the LAN do the same. The Electron client only ever calls localhost.
+    uvicorn.run(app, host="127.0.0.1", port=5000)

@@ -65,8 +65,15 @@ if errorlevel 1 (
 )
 
 echo.
+echo  Installing Playwright browser (Chromium)...
+".venv\Scripts\python.exe" -m playwright install chromium
+if errorlevel 1 (
+    echo  [WARN] Playwright browser install failed — browser_control will be unavailable.
+)
+
+echo.
 echo  Verifying imports...
-".venv\Scripts\python.exe" -c "import fastapi, pydantic, requests, pyautogui, PIL, ddgs, google.generativeai, telegram, uvicorn, bs4, openpyxl, pypdf, docx, send2trash; print('All required Python packages are installed.')"
+".venv\Scripts\python.exe" -c "import fastapi, pydantic, requests, pyautogui, PIL, ddgs, telegram, uvicorn, bs4, openpyxl, pypdf, docx, send2trash, playwright; print('All required Python packages are installed.')"
 if errorlevel 1 (
     echo  [ERROR] Import check failed.
     pause

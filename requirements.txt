@@ -5,7 +5,6 @@ requests
 pyautogui
 pillow
 ddgs
-google-generativeai
 python-telegram-bot
 beautifulsoup4
 openpyxl
@@ -16,3 +15,6 @@ pygetwindow
 pyperclip
 psutil
 win10toast
+playwright
+pycaw
+comtypes
