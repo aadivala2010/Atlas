@@ -18,3 +18,5 @@ win10toast
 playwright
 pycaw
 comtypes
+edge-tts
+faster-whisper

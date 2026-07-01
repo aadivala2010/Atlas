@@ -38,9 +38,13 @@ def _find_workerw():
     _user32.EnumWindows(_enum, 0)
     return result.value
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+import edge_tts
+import io
+from faster_whisper import WhisperModel
 
 import pyautogui
 from ddgs import DDGS
@@ -210,6 +214,43 @@ class LLMRequest(BaseModel):
     use_tools: bool = True
     temperature: float = 0.2
     max_tokens: int = 1024
+
+@app.get("/api/tts")
+async def tts(text: str, voice: str = "en-US-GuyNeural", rate: str = "+25%"):
+    text = text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="No text provided")
+
+    async def gen():
+        communicate = edge_tts.Communicate(text, voice, rate=rate)
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                yield chunk["data"]
+
+    return StreamingResponse(gen(), media_type="audio/mpeg")
+
+# ── Speech-to-text (wake word + voice commands) ───────────────────────────────
+# base.en over tiny.en: real mic audio (vs. clean synthetic test clips) showed
+# tiny.en badly mis-hearing the "Atlas" wake word (e.g. "happiness", "Netflix").
+# The 2s silence gate before an utterance is even sent already sets the latency
+# floor, so base.en's extra ~1-1.5s of transcribe time is a fair trade for
+# actually recognizing the wake phrase.
+_whisper_model = WhisperModel("base.en", device="cpu", compute_type="int8")
+
+@app.post("/api/stt")
+async def stt(request: Request):
+    audio_bytes = await request.body()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="No audio data")
+    try:
+        segments, _ = _whisper_model.transcribe(
+            io.BytesIO(audio_bytes), language="en", beam_size=1, vad_filter=True,
+            initial_prompt="Hey Atlas, open Netflix.",
+        )
+        text = " ".join(seg.text for seg in segments).strip()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"whisper failed: {e}")
+    return {"text": text}
 
 def _openai_tools_to_gemini(tools):
     decls = []
@@ -943,6 +984,24 @@ async def execute_action(req: CommandRequest):
             cmd = data.get("command", "")
             result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
             return {"status": "success", "output": result.stdout or result.stderr}
+
+        # ── 8b. OPEN CODING SESSION (/coding command) ───────────────────────────
+        elif action == "open_coding_session":
+            project = data.get("project", "").strip()
+            if not project:
+                return {"status": "error", "message": "No project name given"}
+            projects_root = os.path.join(USER_ROOT, "Desktop", "Productivity", "Coding", "Projects")
+            path = os.path.join(projects_root, project)
+            created = not os.path.isdir(path)
+            if created:
+                os.makedirs(path, exist_ok=True)
+                subprocess.run(["git", "init"], cwd=path, capture_output=True)
+            subprocess.Popen(
+                'cmd /k "set CLAUDE_CODE_MAX_OUTPUT_TOKENS=10000000 && claude"',
+                cwd=path, creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+            verb = f"Created {project} (git init) and opened" if created else f"Opened {project} in"
+            return {"status": "success", "message": f"{verb} a new Claude Code session."}
 
         # ── 9. SEND EMAIL ────────────────────────────────────────────────────
         elif action == "send_email":

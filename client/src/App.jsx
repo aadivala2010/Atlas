@@ -74,10 +74,16 @@ function App() {
   const [toolStatus, setToolStatus] = useState('')
   const [currentMode, setCurrentMode] = useState('general')
   const [theme, setTheme] = useState('dark')
+  const [voiceEnabled, setVoiceEnabled] = useState(false)
+  const [vtsEnabled, setVtsEnabled] = useState(false) // wake-word ("hey atlas") mic listening; off by default, same as TTS
+  const [micListening, setMicListening] = useState(false)
   const conversationRef = useRef([])   // single source of truth for AI history (never rendered)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
+  const audioRef = useRef(null)
+  const handleSendRef = useRef(null)   // always points at the latest handleSend closure, for the mic pipeline effect below
+  const pendingCodingRef = useRef(false) // true while waiting for the project name after /coding
   const MAX_TOOL_DEPTH = 6
   const MAX_HISTORY_TURNS = 20
   const TOOL_RESULT_STORE_CAP = 1500
@@ -120,6 +126,28 @@ function App() {
   const addMessage = useCallback((role, text) => {
     setMessages(prev => [...prev, { role, text }])
   }, [])
+
+  const stopSpeaking = () => {
+    if (audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current.src = ''
+      audioRef.current = null
+    }
+  }
+
+  const speakText = (text) => {
+    if (!voiceEnabled || !text) return
+    const clean = text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/\[.*?\]/g, '').replace(/[_*~`#>\-=\[\](){}|\\/]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1800)
+    if (!clean) return
+    stopSpeaking()
+    // Point <audio> straight at the streaming endpoint so playback starts on the
+    // first chunk instead of waiting for a full fetch+blob download.
+    const audio = new Audio(`${BRIDGE_BASE}/api/tts?text=${encodeURIComponent(clean)}`)
+    audioRef.current = audio
+    audio.onended = () => { if (audioRef.current === audio) audioRef.current = null }
+    audio.onerror = () => { console.error('TTS playback failed'); if (audioRef.current === audio) audioRef.current = null }
+    audio.play().catch(e => console.error('TTS failed:', e.message))
+  }
 
   // Tool outputs (search/scrape/file reads) can run several KB. The model already
   // used the full content to answer this turn — shrink it before persisting so
@@ -209,8 +237,8 @@ function App() {
     return { text: textResponse, history: newHistory }
   }
 
-  const handleSend = async () => {
-    const text = input.trim()
+  const handleSend = async (overrideText) => {
+    const text = (overrideText ?? input).trim()
     if (!text || isProcessing) return
     setInput('')
 
@@ -235,6 +263,41 @@ function App() {
       return
     }
 
+    if (text === '/voice') {
+      setVoiceEnabled(true)
+      return
+    }
+
+    if (text === '/mute') {
+      setVoiceEnabled(false)
+      stopSpeaking()
+      return
+    }
+
+    if (text === '/onvts') {
+      setVtsEnabled(true)
+      return
+    }
+
+    if (text === '/mutevts') {
+      setVtsEnabled(false)
+      return
+    }
+
+    if (text === '/coding') {
+      addMessage('user', text)
+      addMessage('ai', 'Which project do you want to code in?')
+      pendingCodingRef.current = true
+      return
+    }
+
+    if (pendingCodingRef.current) {
+      pendingCodingRef.current = false
+      addMessage('user', text)
+      callBridge('open_coding_session', { project: text }).then(result => addMessage('ai', result))
+      return
+    }
+
     addMessage('user', text)
     setIsProcessing(true)
     const gen = genRef.current
@@ -247,6 +310,7 @@ function App() {
       if (genRef.current !== gen) return
       conversationRef.current = trimForStorage(result.history).slice(-MAX_HISTORY_TURNS * 2)
       addMessage('ai', result.text)
+      speakText(result.text)
     } catch (e) {
       if (e.name !== 'AbortError' && genRef.current === gen) addMessage('ai', "Error: " + e.message)
     } finally {
@@ -267,6 +331,182 @@ function App() {
     e.target.style.height = 'auto'
     e.target.style.height = Math.min(e.target.scrollHeight, 96) + 'px'
   }
+
+  useEffect(() => { handleSendRef.current = handleSend })
+
+  // Wake-word ("hey atlas") voice input. Off by default — /onvts opens the mic
+  // and starts listening, /mutevts tears it down. While on, a volume-based VAD
+  // decides when speech starts/stops. Every utterance gets recorded and
+  // transcribed once 2s of silence follows it — if it contains "hey atlas"
+  // (or Atlas was mid-reply, i.e. a barge-in interrupt) the text after the wake
+  // phrase is dropped into the input box and sent automatically.
+  useEffect(() => {
+    if (!vtsEnabled) return
+    let stream, audioCtx, analyser, dataArr, recorder
+    let chunks = []
+    let pollTimer, silenceTimer
+    let speaking = false, speechFrames = 0, bargeIn = false, stopped = false
+    let noiseFloor = 0.01, recordingStartedAt = 0
+
+    const NOISE_ALPHA = 0.05         // how fast the floor adapts to ambient noise while quiet
+    const MARGIN = 0.015             // how far above the floor counts as "someone's talking"
+    const SPEECH_FRAMES_TO_START = 2 // ~200ms of loud audio confirms speech onset
+    const POLL_MS = 100
+    const SILENCE_MS = 2000          // 2s of continuous silence ends the utterance
+    const MAX_RECORDING_MS = 12000   // safety valve: force-end if silence is never detected
+
+    const rmsOf = () => {
+      analyser.getByteTimeDomainData(dataArr)
+      let sumSquares = 0
+      for (let i = 0; i < dataArr.length; i++) {
+        const v = (dataArr[i] - 128) / 128
+        sumSquares += v * v
+      }
+      return Math.sqrt(sumSquares / dataArr.length)
+    }
+
+    // Sample ambient noise for ~800ms before engaging speech detection, so a
+    // noisy room (fan, hum) doesn't get misread as continuous speech forever.
+    const calibrate = async () => {
+      const samples = []
+      for (let i = 0; i < 8; i++) {
+        samples.push(rmsOf())
+        await new Promise(r => setTimeout(r, 100))
+      }
+      noiseFloor = samples.reduce((a, b) => a + b, 0) / samples.length
+    }
+
+    const startRecording = () => {
+      chunks = []
+      try {
+        const mimeType = window.MediaRecorder?.isTypeSupported?.('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : ''
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+        recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data) }
+        recorder.onerror = (e) => console.error('[voice] MediaRecorder error:', e.error?.message || e)
+        recorder.start()
+      } catch (e) {
+        console.error('[voice] failed to start recording:', e.message)
+        recorder = null
+      }
+    }
+
+    const finishRecording = () => new Promise((resolve) => {
+      if (!recorder) { resolve(null); return }
+      const rec = recorder
+      recorder = null
+      rec.onstop = () => resolve(new Blob(chunks, { type: 'audio/webm' }))
+      rec.stop()
+    })
+
+    const onSpeechStart = () => {
+      if (audioRef.current && !audioRef.current.paused) {
+        stopSpeaking()
+        bargeIn = true
+      }
+      startRecording()
+    }
+
+    const onSpeechEnd = async () => {
+      const wasBargeIn = bargeIn
+      bargeIn = false
+      // Keep showing "Listening..." through transcription instead of snapping back
+      // to the idle placeholder — that revert-then-repopulate is what read as a
+      // stall. It only clears once we know whether there's anything to send.
+      const blob = await finishRecording()
+      if (!blob || blob.size < 3000 || stopped) { setMicListening(false); console.log('[voice] clip too short, discarded', blob?.size); return }
+      let text = ''
+      try {
+        const res = await fetch(`${BRIDGE_BASE}/api/stt`, { method: 'POST', body: blob })
+        if (res.ok) text = ((await res.json()).text || '').trim()
+        else console.error('[voice] STT HTTP', res.status)
+      } catch (e) { console.error('[voice] STT failed:', e.message) }
+      console.log('[voice] heard:', JSON.stringify(text), wasBargeIn ? '(barge-in)' : '')
+      if (!text || stopped) { setMicListening(false); return }
+      // Match on "atlas" alone, not the full "hey atlas" — whisper drops/garbles
+      // the "hey" often enough on real mic audio that requiring it hurt recall.
+      const wakeIdx = text.toLowerCase().indexOf('atlas')
+      const command = wasBargeIn ? text : (wakeIdx !== -1 ? text.slice(wakeIdx + 'atlas'.length).replace(/^[,.\s]+/, '') : '')
+      if (!command) { setMicListening(false); return }
+      setMicListening(false)
+      setInput(command)
+      // Pass the command in directly rather than relying on handleSend reading
+      // input state — the state update above and this call aren't guaranteed to
+      // be ordered, so handleSend could otherwise read stale (pre-update) input.
+      handleSendRef.current?.(command)
+    }
+
+    let lastLoud = null
+    const poll = () => {
+      if (stopped) return
+      try {
+        const rms = rmsOf()
+        const loud = rms > noiseFloor + MARGIN
+        if (loud !== lastLoud) {
+          console.log('[voice]', loud ? 'speech onset' : 'quiet', 'rms=' + rms.toFixed(4), 'floor=' + noiseFloor.toFixed(4))
+          lastLoud = loud
+        }
+        if (!loud && !speaking) noiseFloor = noiseFloor * (1 - NOISE_ALPHA) + rms * NOISE_ALPHA
+
+        if (loud) {
+          speechFrames++
+          // Only a sustained loud stretch cancels the pending silence timer — a
+          // single-frame noise blip shouldn't reset the 2s countdown to zero.
+          if (speechFrames >= SPEECH_FRAMES_TO_START && silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null }
+          if (!speaking && speechFrames >= SPEECH_FRAMES_TO_START) {
+            speaking = true
+            recordingStartedAt = Date.now()
+            setMicListening(true)
+            onSpeechStart()
+          }
+        } else {
+          speechFrames = 0
+          if (speaking && !silenceTimer) {
+            silenceTimer = setTimeout(() => { speaking = false; silenceTimer = null; onSpeechEnd() }, SILENCE_MS)
+          }
+        }
+
+        // Safety valve: if the noise floor is misjudged and silence never reads as
+        // silence, don't get stuck listening forever — force the utterance through.
+        if (speaking && Date.now() - recordingStartedAt > MAX_RECORDING_MS) {
+          if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null }
+          speaking = false
+          onSpeechEnd()
+        }
+      } catch (e) {
+        console.error('[voice] poll error:', e.message)
+      }
+      pollTimer = setTimeout(poll, POLL_MS)
+    }
+
+    const init = async () => {
+      console.log('[voice] requesting mic access...')
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+      } catch (e) { console.error('[voice] mic permission denied:', e.message); return }
+      console.log('[voice] mic access granted')
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)()
+      if (audioCtx.state === 'suspended') await audioCtx.resume()
+      const source = audioCtx.createMediaStreamSource(stream)
+      analyser = audioCtx.createAnalyser()
+      analyser.fftSize = 1024
+      dataArr = new Uint8Array(analyser.fftSize)
+      source.connect(analyser)
+      await calibrate()
+      console.log('[voice] mic ready, audioCtx state:', audioCtx.state, 'noise floor:', noiseFloor.toFixed(4))
+      poll()
+    }
+    init()
+
+    return () => {
+      stopped = true
+      clearTimeout(pollTimer)
+      clearTimeout(silenceTimer)
+      if (recorder && recorder.state !== 'inactive') recorder.stop()
+      stream?.getTracks().forEach(t => t.stop())
+      audioCtx?.close()
+      setMicListening(false)
+    }
+  }, [vtsEnabled])
 
   return (
     <div className="app-shell">
@@ -318,13 +558,13 @@ function App() {
                 <textarea
                   id="user-input"
                   rows="1"
-                  placeholder="Ask me anything or run a command..."
+                  placeholder={micListening ? "🎤 Listening..." : "Ask me anything or run a command..."}
                   value={input}
                   onChange={(e) => { setInput(e.target.value); autoResize(e) }}
                   onKeyDown={handleKey}
                   ref={inputRef}
                 />
-                <button id="send-btn" onClick={handleSend} disabled={isProcessing || !input.trim()}>
+                <button id="send-btn" onClick={() => handleSend()} disabled={isProcessing || !input.trim()}>
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16">
                     <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
                   </svg>
