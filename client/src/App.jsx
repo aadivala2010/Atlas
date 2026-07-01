@@ -80,6 +80,7 @@ function App() {
   const inputRef = useRef(null)
   const MAX_TOOL_DEPTH = 6
   const MAX_HISTORY_TURNS = 20
+  const TOOL_RESULT_STORE_CAP = 1500
   const abortRef = useRef(null)
   const escTimerRef = useRef(null)
 
@@ -119,6 +120,15 @@ function App() {
   const addMessage = useCallback((role, text) => {
     setMessages(prev => [...prev, { role, text }])
   }, [])
+
+  // Tool outputs (search/scrape/file reads) can run several KB. The model already
+  // used the full content to answer this turn — shrink it before persisting so
+  // future turns don't keep resending the whole blob to the LLM.
+  const trimForStorage = (history) => history.map(msg =>
+    msg.role === 'tool' && typeof msg.content === 'string' && msg.content.length > TOOL_RESULT_STORE_CAP
+      ? { ...msg, content: msg.content.slice(0, TOOL_RESULT_STORE_CAP) + '... [truncated]' }
+      : msg
+  )
 
   const callBridge = async (action, data) => {
     try {
@@ -235,7 +245,7 @@ function App() {
       const result = await processTurn(updatedHistory, 0, shouldUseToolsForText(text))
       // Discard the result entirely if a /clear happened while we were waiting.
       if (genRef.current !== gen) return
-      conversationRef.current = result.history.slice(-MAX_HISTORY_TURNS * 2)
+      conversationRef.current = trimForStorage(result.history).slice(-MAX_HISTORY_TURNS * 2)
       addMessage('ai', result.text)
     } catch (e) {
       if (e.name !== 'AbortError' && genRef.current === gen) addMessage('ai', "Error: " + e.message)
