@@ -45,7 +45,7 @@ SYSTEM_INSTRUCTION = """You are ATLAS, a desktop assistant for Aadi. You control
 
 /f <name> = open folder/file | /app <name> = app | /web <url> = website
 
-RULES: Do it (don't ask). Confirm success. No C:\\Windows/System32/Program Files. Plain text. Today: __TODAY__
+RULES: Do it (don't ask). Confirm success. When asked a question, answer with the actual information from the tool result — never reply with just "Done." No C:\\Windows/System32/Program Files. Plain text. Today: __TODAY__
 
 Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
 
@@ -114,6 +114,7 @@ TOOL_RESULT_SEND_CAP = 6000
 _history = []          # OpenAI-style messages for the LLM (single user)
 _display = []          # what the phone UI renders: {role: user|ai, text}
 _busy = threading.Lock()
+_status = {"busy": False, "tool": ""}   # live progress the UI polls while waiting
 
 
 def should_use_tools(text):
@@ -190,6 +191,7 @@ def process_turn(history, depth, use_tools, tools_used):
             except Exception:
                 args = {}
             tools_used.append(name)
+            _status["tool"] = name
             try:
                 result = call_bridge(name, args)
             except Exception as e:
@@ -236,6 +238,17 @@ def icon():
     return FileResponse(PHONE_DIR / "icon.png")
 
 
+@app.get("/manifest.json")
+def manifest():
+    return FileResponse(PHONE_DIR / "manifest.json")
+
+
+@app.get("/api/status")
+def status(request: Request):
+    err = check_key(request)
+    return err or _status
+
+
 @app.get("/api/ping")
 def ping(request: Request):
     err = check_key(request)
@@ -273,6 +286,7 @@ def chat(req: ChatReq, request: Request):
     if not _busy.acquire(blocking=False):
         return JSONResponse(status_code=409, content={"detail": "Atlas is still working on the previous message."})
     try:
+        _status.update(busy=True, tool="")
         _display.append({"role": "user", "text": text})
         turn = slice_history(_history + [{"role": "user", "content": text}])
         tools_used = []
@@ -285,6 +299,7 @@ def chat(req: ChatReq, request: Request):
         _display.append({"role": "ai", "text": answer})
         return {"text": answer, "tools": tools_used}
     finally:
+        _status.update(busy=False, tool="")
         _busy.release()
 
 

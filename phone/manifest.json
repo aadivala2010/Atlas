@@ -1,0 +1,13 @@
+{
+  "name": "Atlas",
+  "short_name": "Atlas",
+  "description": "Control your laptop from anywhere",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#05070f",
+  "theme_color": "#05070f",
+  "start_url": "/",
+  "icons": [
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
