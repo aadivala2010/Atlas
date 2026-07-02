@@ -304,6 +304,36 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not text:
         return
 
+    # Underscore commands — Telegram reserves /commands for its own bot menu
+    # (the TEXT & ~COMMAND filter never even delivers them), so _ is the
+    # remote-command prefix. Handled directly, no LLM round trip.
+    if text.strip().startswith("_"):
+        parts = text.strip()[1:].split(None, 1)
+        cmd = (parts[0] if parts else "").lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if cmd == "coding":
+            if not arg:
+                await update.message.reply_text("Usage: _coding <project name>")
+                return
+            await update.message.reply_text(call_bridge("open_coding_session", {"project": arg}))
+            return
+        if cmd == "clear":
+            sessions.pop(user_id, None)
+            await update.message.reply_text("Context cleared. Fresh start.")
+            return
+        if cmd in ("f", "app", "web"):
+            action = {"f": "open_folder", "app": "open_app", "web": "open_web"}[cmd]
+            key = {"f": "name", "app": "app", "web": "url"}[cmd]
+            if not arg:
+                await update.message.reply_text(f"Usage: _{cmd} <name>")
+                return
+            await update.message.reply_text(call_bridge(action, {key: arg}))
+            return
+        await update.message.reply_text(
+            f"Unknown command _{cmd}. Available: _coding <project>, _f <file/folder>, _app <name>, _web <site>, _clear"
+        )
+        return
+
     message_count += 1
     logger.info(f"[#{message_count}] User {user_id}: {text}")
 
@@ -389,10 +419,13 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "JARVIS Online.\n"
         "I control your Surface Pro.\n\n"
-        "Prefixes:\n"
-        "  !f <name>   -> open folder or file\n"
-        "  !app <name> -> open application\n"
-        "  !web <url>  -> open website\n\n"
+        "Commands:\n"
+        "  _coding <project> -> open a Claude Code session\n"
+        "  _f <name>         -> open folder or file\n"
+        "  _app <name>       -> open application\n"
+        "  _web <site>       -> open website\n"
+        "  _clear            -> reset the conversation\n"
+        "(!f, !app, !web still work too.)\n\n"
         "Or just ask me anything."
     )
 
