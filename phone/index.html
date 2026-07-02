@@ -57,7 +57,10 @@
     display: flex; align-items: center; justify-content: space-between;
     padding: calc(env(safe-area-inset-top) + 10px) 18px 10px;
     flex-shrink: 0;
+    animation: fadedown .45s cubic-bezier(.2,.9,.3,1) both;
   }
+  @keyframes fadedown { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
+  @keyframes fadeup   { from { opacity: 0; transform: translateY(14px);  } to { opacity: 1; transform: none; } }
   .brand { display: flex; align-items: center; gap: 11px; user-select: none; -webkit-user-select: none; }
   .dot-wrap { position: relative; width: 10px; height: 10px; }
   .dot {
@@ -92,11 +95,12 @@
   #scroll {
     flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
     padding: 4px 16px 10px; overscroll-behavior: contain;
+    scroll-behavior: smooth;
   }
   #messages { display: flex; flex-direction: column; gap: 12px; min-height: 100%; justify-content: flex-end; }
-  .msg { max-width: 85%; display: flex; flex-direction: column; gap: 4px; animation: rise .28s cubic-bezier(.2,.9,.3,1); }
-  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-  @media (prefers-reduced-motion: reduce) { .msg { animation: none; } .dot::after { animation: none; } }
+  .msg { max-width: 85%; display: flex; flex-direction: column; gap: 4px; animation: rise .3s cubic-bezier(.2,.9,.3,1); }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } #scroll { scroll-behavior: auto; } }
   .msg.user { align-self: flex-end; align-items: flex-end; }
   .msg.ai   { align-self: flex-start; align-items: flex-start; }
   .msg.sys  { align-self: center; align-items: center; max-width: 92%; }
@@ -139,9 +143,11 @@
   .chip {
     background: var(--surface); border: 1px solid var(--border); color: var(--text);
     font-size: 13px; padding: 9px 15px; border-radius: 999px; font-family: inherit;
-    transition: background .15s;
+    transition: background .15s, transform .12s;
+    animation: rise .4s cubic-bezier(.2,.9,.3,1) both;
   }
-  .chip:active { background: var(--surface-2); }
+  .chip:active { background: var(--surface-2); transform: scale(.95); }
+  #empty { animation: rise .4s cubic-bezier(.2,.9,.3,1) both; }
 
   /* ── jump-to-bottom pill ── */
   #jump {
@@ -151,33 +157,36 @@
     backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
     display: none; align-items: center; justify-content: center;
   }
-  #jump.show { display: flex; }
+  #jump.show { display: flex; animation: rise .22s cubic-bezier(.2,.9,.3,1); }
 
   /* ── input dock ── */
-  footer { padding: 6px 12px calc(env(safe-area-inset-bottom) + 10px); flex-shrink: 0; }
+  footer {
+    padding: 6px 12px calc(env(safe-area-inset-bottom) + 10px); flex-shrink: 0;
+    animation: fadeup .45s cubic-bezier(.2,.9,.3,1) both;
+  }
   #bar {
     display: flex; align-items: flex-end; gap: 8px;
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: 24px; padding: 8px 8px 8px 18px;
+    border-radius: 22px; padding: 7px 7px 7px 16px;
     backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
     transition: border-color .2s;
   }
   #bar:focus-within { border-color: rgba(59,130,246,.45); }
   #input {
     flex: 1; background: none; border: none; outline: none; resize: none;
-    color: var(--text); font-size: 16px; line-height: 1.45; max-height: 110px;
-    font-family: inherit; padding: 4px 0;
+    color: var(--text); font-size: 16px; line-height: 24px; height: 24px; max-height: 110px;
+    font-family: inherit; padding: 0; transition: height .18s cubic-bezier(.2,.9,.3,1);
   }
   #input::placeholder { color: var(--text-faint); }
   #send {
-    width: 38px; height: 38px; border-radius: 50%; border: none; flex-shrink: 0;
+    width: 34px; height: 34px; border-radius: 50%; border: none; flex-shrink: 0;
     background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff;
     display: flex; align-items: center; justify-content: center;
-    transition: opacity .15s, transform .1s;
+    transition: opacity .15s, transform .12s cubic-bezier(.2,.9,.3,1);
   }
-  #send:active { transform: scale(.92); }
+  #send:active { transform: scale(.88); }
   #send:disabled { opacity: .35; }
-  #send svg { width: 17px; height: 17px; }
+  #send svg { width: 15px; height: 15px; }
 
   /* ── PIN gate ── */
   #gate {
@@ -185,7 +194,8 @@
     align-items: center; justify-content: center; gap: 20px; padding: 32px;
     background: rgba(5,7,15,.94); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   }
-  #gate.show { display: flex; }
+  #gate.show { display: flex; animation: gatein .25s ease both; }
+  @keyframes gatein { from { opacity: 0; } to { opacity: 1; } }
   #gate img { width: 78px; height: 78px; border-radius: 19px; box-shadow: 0 10px 40px rgba(59,130,246,.3); }
   #gate h2 { font-size: 21px; letter-spacing: 6px; font-weight: 700; }
   #gate p { color: var(--text-dim); font-size: 14px; text-align: center; }
@@ -327,13 +337,14 @@ function showEmpty() {
   div.innerHTML = '<img src="/icon.png" alt=""><div class="hi">Your laptop is listening.<br>What should Atlas do?</div>'
   const chips = document.createElement('div')
   chips.className = 'chips'
-  for (const s of SUGGESTIONS) {
+  SUGGESTIONS.forEach((s, i) => {
     const b = document.createElement('button')
     b.className = 'chip'
     b.textContent = s
+    b.style.animationDelay = (80 + i * 55) + 'ms'
     b.onclick = () => { inputEl.value = s; send() }
     chips.append(b)
-  }
+  })
   div.append(chips)
   messagesEl.append(div)
 }
@@ -357,7 +368,7 @@ async function send() {
   busy = true
   updateSendState()
   inputEl.value = ''
-  inputEl.style.height = 'auto'
+  inputEl.style.height = '24px'   // animated collapse back to one line
   addMsg('user', text)
   const working = addWorking()
   startStatusPolling(working)
@@ -440,8 +451,12 @@ setInterval(() => {
 sendBtn.onclick = send
 inputEl.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } })
 inputEl.addEventListener('input', () => {
-  inputEl.style.height = 'auto'
+  // grow instantly while typing (the transition would jiggle per keystroke);
+  // the animated collapse happens on send instead
+  inputEl.style.transition = 'none'
+  inputEl.style.height = '24px'
   inputEl.style.height = Math.min(inputEl.scrollHeight, 110) + 'px'
+  requestAnimationFrame(() => { inputEl.style.transition = '' })
   updateSendState()
 })
 $('unlock').onclick = tryUnlock
