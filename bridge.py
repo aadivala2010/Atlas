@@ -141,14 +141,41 @@ def is_safe_path(path):
             return False
     return True
 
+# Relative paths starting with a known user folder ("Desktop\notes.txt") mean
+# the user's Desktop, not HOME_BASE\Desktop — the LLM phrases paths this way
+# constantly, and resolving them into the project folder silently puts files
+# in the wrong place.
+_KNOWN_FOLDERS = {"desktop", "documents", "downloads", "pictures", "videos", "music"}
+
 def resolve_path(path):
     if os.path.isabs(path):
         return path
+    first, _, rest = path.replace("/", "\\").partition("\\")
+    if first.lower() in _KNOWN_FOLDERS:
+        return os.path.join(USER_ROOT, first.capitalize(), rest)
     return os.path.join(HOME_BASE, path)
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI()
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# Only the Atlas client may call this API from a browser context. Binding to
+# 127.0.0.1 does NOT stop a malicious website in your browser from POSTing to
+# localhost:5000 (the browser itself is local) — and this API can run shell
+# commands. Requests from other pages carry their Origin header; reject them.
+# "null" / "file://" is the Origin the packaged Electron app sends when loading
+# dist/index.html from disk; requests with no Origin come from local processes
+# (the Electron main process, telegram_relay, curl), which is fine.
+_ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173", "null", "file://"]
+
+@app.middleware("http")
+async def _reject_foreign_origins(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if origin and origin not in _ALLOWED_ORIGINS:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=403, content={"status": "error", "message": "Origin not allowed"})
+    return await call_next(request)
+
+app.add_middleware(CORSMiddleware, allow_origins=_ALLOWED_ORIGINS, allow_methods=["*"], allow_headers=["*"])
 
 class CommandRequest(BaseModel):
     action: str
@@ -366,7 +393,10 @@ async def execute_action(req: CommandRequest):
         if action == "list_directory":
             path = resolve_path(data.get("path", HOME_BASE))
             files = os.listdir(path)
-            return {"status": "success", "output": "Contents:\n" + "\n".join(files)}
+            listing = "\n".join(files[:300])
+            if len(files) > 300:
+                listing += f"\n... and {len(files) - 300} more entries"
+            return {"status": "success", "output": "Contents:\n" + listing}
 
         # ── 2. SEARCH WEB ────────────────────────────────────────────────────
         elif action == "search_web":
@@ -660,8 +690,8 @@ async def execute_action(req: CommandRequest):
                 "notepad":        "notepad.exe",
                 "chrome":         "chrome.exe",
                 "edge":           "msedge.exe",
-                "calc":           "calculator.exe",
-                "calculator":     "calculator.exe",
+                "calc":           "calc.exe",
+                "calculator":     "calc.exe",
                 "spotify":        "spotify.exe",
                 "discord":        "discord.exe",
                 "slack":          "slack.exe",
@@ -777,9 +807,12 @@ async def execute_action(req: CommandRequest):
                     try:
                         os.startfile(matched)
                         return {"status": "success", "message": f"Opened {target_lower.title()}."}
-                    except:
-                        subprocess.run(["cmd", "/c", "start", "", matched], shell=False)
-                        return {"status": "success", "message": f"Opened {target_lower.title()}."}
+                    except OSError:
+                        rc = subprocess.run(["cmd", "/c", "start", "", matched],
+                                            shell=False, capture_output=True).returncode
+                        if rc == 0:
+                            return {"status": "success", "message": f"Opened {target_lower.title()}."}
+                        # launch failed — fall through to the filesystem searches below
 
             # Search Desktop / Documents / Downloads for .lnk or .exe
             search_locations = [
@@ -982,8 +1015,20 @@ async def execute_action(req: CommandRequest):
         # ── 8. RUN SHELL ─────────────────────────────────────────────────────
         elif action == "run_shell":
             cmd = data.get("command", "")
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
-            return {"status": "success", "output": result.stdout or result.stderr}
+            try:
+                result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
+            except subprocess.TimeoutExpired:
+                return {"status": "error", "message": "Command timed out after 30s"}
+            out = (result.stdout or "").strip()
+            if result.stderr and result.stderr.strip():
+                out = (out + "\n[stderr] " + result.stderr.strip()).strip()
+            # Cap output — a `dir /s` can be megabytes, and every char here gets
+            # resent to the LLM on each following turn of the tool loop.
+            if len(out) > 4000:
+                out = out[:4000] + "\n... [output truncated]"
+            if result.returncode != 0:
+                return {"status": "error", "message": f"Exit code {result.returncode}: {out or '(no output)'}"}
+            return {"status": "success", "output": out or "(no output)"}
 
         # ── 8b. OPEN CODING SESSION (/coding command) ───────────────────────────
         elif action == "open_coding_session":
@@ -1585,9 +1630,13 @@ async def execute_action(req: CommandRequest):
                 return {"status": "success", "message": f"Scrolled {direction}"}
 
             elif op == "screenshot":
+                # Save to disk instead of returning base64 — the tool result goes
+                # straight back into the LLM prompt as text, and a base64 PNG is
+                # hundreds of thousands of wasted tokens the model can't even see.
                 page = await _ensure_browser()
-                buf = await page.screenshot(type="png")
-                return {"status": "success", "output": base64.b64encode(buf).decode(), "mime": "image/png"}
+                dest = os.path.join(USER_ROOT, "Downloads", "atlas_browser_screenshot.png")
+                await page.screenshot(path=dest, type="png")
+                return {"status": "success", "message": f"Browser screenshot saved to {dest}"}
 
             elif op == "go_back":
                 page = await _ensure_browser()

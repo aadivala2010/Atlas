@@ -3,7 +3,9 @@ import Grainient from './components/Grainient/Grainient'
 import { SplineScene } from './components/ui/splite'
 import './App.css'
 
-const BRIDGE_BASE = import.meta.env.VITE_BRIDGE_URL || 'http://localhost:5000'
+// 127.0.0.1, not localhost: localhost resolves to ::1 first on this machine and
+// stalls ~2s per request before falling back to IPv4 — every bridge call paid it.
+const BRIDGE_BASE = import.meta.env.VITE_BRIDGE_URL || 'http://127.0.0.1:5000'
 const BRIDGE_URL = `${BRIDGE_BASE}/api/execute`
 const LLM_URL = `${BRIDGE_BASE}/api/llm`
 
@@ -84,9 +86,10 @@ function App() {
   const audioRef = useRef(null)
   const handleSendRef = useRef(null)   // always points at the latest handleSend closure, for the mic pipeline effect below
   const pendingCodingRef = useRef(false) // true while waiting for the project name after /coding
-  const MAX_TOOL_DEPTH = 6
+  const MAX_TOOL_DEPTH = 8
   const MAX_HISTORY_TURNS = 20
   const TOOL_RESULT_STORE_CAP = 1500
+  const TOOL_RESULT_SEND_CAP = 6000
   const abortRef = useRef(null)
   const escTimerRef = useRef(null)
 
@@ -158,6 +161,15 @@ function App() {
       : msg
   )
 
+  // Cap history length, then drop leading orphans: a naive slice can start the
+  // window on a tool result whose functionCall pair was cut off, which Gemini
+  // rejects with a 400. Always start on a real user message.
+  const sliceHistory = (history) => {
+    const sliced = history.slice(-MAX_HISTORY_TURNS * 2)
+    const firstUser = sliced.findIndex(m => m.role === 'user')
+    return firstUser <= 0 ? sliced : sliced.slice(firstUser)
+  }
+
   const callBridge = async (action, data) => {
     try {
       const res = await fetch(BRIDGE_URL, {
@@ -167,6 +179,9 @@ function App() {
         signal: abortRef.current?.signal,
       })
       const json = await res.json()
+      // Make failures unmistakable to the model — otherwise a bare "Access denied"
+      // string can read like a success and Atlas confirms work it never did.
+      if (json.status === 'error') return `ERROR: ${json.message || json.output || 'action failed'}`
       return json.message || json.output || "Action completed."
     } catch (e) {
       if (e.name === 'AbortError') throw e
@@ -198,7 +213,10 @@ function App() {
   }
 
   const processTurn = async (localHistory, depth = 0, useTools = true) => {
-    if (depth >= MAX_TOOL_DEPTH) return { text: "Reached maximum tool call depth.", history: localHistory }
+    // Out of tool budget: make one last call *without* tools so the model reports
+    // what it accomplished so far, instead of a hardcoded error string.
+    const outOfBudget = depth >= MAX_TOOL_DEPTH
+    if (depth > MAX_TOOL_DEPTH + 1) return { text: "Stopped: too many tool calls.", history: localHistory }
 
     const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
     const modeInstruction = MODE_INSTRUCTIONS[currentMode] || MODE_INSTRUCTIONS.general
@@ -208,7 +226,7 @@ function App() {
       system: systemWithDate,
       messages: localHistory,
       tools: openRouterTools,
-      use_tools: useTools,
+      use_tools: useTools && !outOfBudget,
       temperature: 0.2,
       max_tokens: useTools ? 1024 : 512
     }
@@ -227,7 +245,11 @@ function App() {
         let toolResult
         try { toolResult = await callBridge(name, args) }
         catch (e) { toolResult = `Error executing ${name}: ${e.message}` }
-        newHistory.push({ role: 'tool', tool_call_id: call.id, name, content: String(toolResult) })
+        // Cap even the live-turn copy — one oversized result (big scrape, huge
+        // file) gets resent on every remaining iteration of the tool loop.
+        let content = String(toolResult)
+        if (content.length > TOOL_RESULT_SEND_CAP) content = content.slice(0, TOOL_RESULT_SEND_CAP) + '... [truncated]'
+        newHistory.push({ role: 'tool', tool_call_id: call.id, name, content })
       }
       setToolStatus('')
       return processTurn(newHistory, depth + 1, true)
@@ -241,6 +263,7 @@ function App() {
     const text = (overrideText ?? input).trim()
     if (!text || isProcessing) return
     setInput('')
+    if (inputRef.current) inputRef.current.style.height = 'auto'
 
     if (text === '/clear') {
       genRef.current++
@@ -302,13 +325,13 @@ function App() {
     setIsProcessing(true)
     const gen = genRef.current
     const rawHistory = [...conversationRef.current, { role: 'user', content: text }]
-    const updatedHistory = rawHistory.slice(-MAX_HISTORY_TURNS * 2)
+    const updatedHistory = sliceHistory(rawHistory)
     abortRef.current = new AbortController()
     try {
       const result = await processTurn(updatedHistory, 0, shouldUseToolsForText(text))
       // Discard the result entirely if a /clear happened while we were waiting.
       if (genRef.current !== gen) return
-      conversationRef.current = trimForStorage(result.history).slice(-MAX_HISTORY_TURNS * 2)
+      conversationRef.current = sliceHistory(trimForStorage(result.history))
       addMessage('ai', result.text)
       speakText(result.text)
     } catch (e) {

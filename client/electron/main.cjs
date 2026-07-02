@@ -33,6 +33,8 @@ async function getProjectRoot() {
 
 let mainWindow = null
 let bridgeProcess = null
+let relayProcess = null
+let wallpaperModeActive = false
 
 function getDesktopBounds() {
   const displays = screen.getAllDisplays()
@@ -52,27 +54,69 @@ function getHwnd() {
   ).toString()
 }
 
+// 127.0.0.1, not localhost: localhost resolves to ::1 first on this machine and
+// stalls ~2s per request before falling back to IPv4.
 function callBridge(body) {
   return new Promise((resolve) => {
     const payload = JSON.stringify(body)
     const req = http.request({
-      host: 'localhost', port: 5000, path: '/api/execute', method: 'POST',
+      host: '127.0.0.1', port: 5000, path: '/api/execute', method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
-    }, res => { res.resume(); resolve() })
-    req.on('error', resolve)
+    }, res => {
+      let data = ''
+      res.on('data', chunk => { data += chunk })
+      res.on('end', () => {
+        try { resolve(JSON.parse(data)) } catch { resolve(null) }
+      })
+    })
+    req.on('error', () => resolve(null))
     req.write(payload)
     req.end()
   })
 }
 
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+// Keep trying until the bridge confirms the window is parented into WorkerW.
+// The bridge can take a long time to boot (model loading), and a failed
+// injection must not go unnoticed — an uninjected window covers the taskbar.
+async function enableWallpaperMode(retries = 60, interval = 1000) {
+  for (let i = 0; i < retries; i++) {
+    if (!mainWindow || mainWindow.isDestroyed()) return false
+    const res = await callBridge({ action: 'set_wallpaper_mode', data: { hwnd: getHwnd(), enable: true } })
+    if (res && res.status === 'success') return true
+    await sleep(interval)
+  }
+  return false
+}
+
 function waitForBridge(retries = 40, interval = 500) {
   return new Promise((resolve) => {
     const attempt = () => {
-      http.get('http://localhost:5000/docs', res => { res.resume(); resolve() })
+      http.get('http://127.0.0.1:5000/docs', res => { res.resume(); resolve() })
         .on('error', () => { if (retries-- > 0) setTimeout(attempt, interval); else resolve() })
     }
     attempt()
   })
+}
+
+// Kill whatever is listening on the port before spawning our own bridge. A
+// stale bridge from an earlier launch (or launch.bat) otherwise keeps the port,
+// our fresh spawn silently fails to bind, and the app talks to old code forever.
+function killPortHolder(port) {
+  try {
+    const out = require('child_process').execSync('netstat -aon -p tcp', { encoding: 'utf8' })
+    const pids = new Set()
+    for (const line of out.split(/\r?\n/)) {
+      const parts = line.trim().split(/\s+/)
+      if (parts[0] === 'TCP' && parts[1]?.endsWith(`:${port}`) && parts[3] === 'LISTENING' && /^\d+$/.test(parts[4]) && parts[4] !== '0') {
+        pids.add(parts[4])
+      }
+    }
+    for (const pid of pids) {
+      try { require('child_process').execSync(`taskkill /PID ${pid} /F`) } catch {}
+    }
+  } catch {}
 }
 
 function startBridge(projectRoot) {
@@ -84,8 +128,21 @@ function startBridge(projectRoot) {
     app.quit()
     return
   }
-  bridgeProcess = spawn(pythonExe, [bridgeScript], { cwd: projectRoot, windowsHide: true })
+  killPortHolder(5000)
+  // stdio must be ignored: with the default pipes, nobody drains the child's
+  // stdout/stderr, so once the OS pipe buffer fills (~64KB of uvicorn logs and
+  // prints) every write from the bridge blocks and the whole server freezes.
+  bridgeProcess = spawn(pythonExe, [bridgeScript], { cwd: projectRoot, windowsHide: true, stdio: 'ignore' })
   bridgeProcess.on('error', err => console.error('[bridge] spawn error:', err))
+}
+
+function startRelay(projectRoot) {
+  const pythonExe = path.join(projectRoot, '.venv', 'Scripts', 'python.exe')
+  const relayScript = path.join(projectRoot, 'telegram_relay.py')
+  if (!fs.existsSync(pythonExe) || !fs.existsSync(relayScript)) return
+  // Exits harmlessly on its own if TELEGRAM_TOKEN isn't configured in .env.
+  relayProcess = spawn(pythonExe, [relayScript], { cwd: projectRoot, windowsHide: true, stdio: 'ignore' })
+  relayProcess.on('error', err => console.error('[relay] spawn error:', err))
 }
 
 async function createWallpaperWindow() {
@@ -113,14 +170,29 @@ async function createWallpaperWindow() {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
   }
 
-  // Inject into WorkerW before showing so there's no flash as a normal window
-  await callBridge({ action: 'set_wallpaper_mode', data: { hwnd: getHwnd(), enable: true } })
+  // Inject into WorkerW before showing so there's no flash as a normal window.
+  // Never show at full-desktop size unless the injection is confirmed: an
+  // uninjected frameless window is a normal top-level window and covers the taskbar.
+  wallpaperModeActive = await enableWallpaperMode()
+  if (!wallpaperModeActive) {
+    mainWindow.setBounds(screen.getPrimaryDisplay().workArea)
+    // Keep trying in the background; expand back to full desktop once injected
+    enableWallpaperMode(Infinity, 5000).then(ok => {
+      if (ok && mainWindow) {
+        wallpaperModeActive = true
+        mainWindow.setBounds(getDesktopBounds())
+      }
+    })
+  }
   mainWindow.show()
 
   // Re-fit to the desktop whenever monitors are connected/disconnected —
   // bounds are otherwise frozen at launch-time display config (e.g. zoomed-looking
   // content if a monitor that was present at launch gets unplugged later).
-  const refitBounds = () => mainWindow?.setBounds(getDesktopBounds())
+  const refitBounds = () => {
+    if (!mainWindow) return
+    mainWindow.setBounds(wallpaperModeActive ? getDesktopBounds() : screen.getPrimaryDisplay().workArea)
+  }
   screen.on('display-added', refitBounds)
   screen.on('display-removed', refitBounds)
   screen.on('display-metrics-changed', refitBounds)
@@ -152,12 +224,14 @@ if (!gotLock) {
     if (!projectRoot) return
 
     startBridge(projectRoot)
+    startRelay(projectRoot)
     await waitForBridge()
     await createWallpaperWindow()
   })
 
   app.on('will-quit', () => {
     if (bridgeProcess) bridgeProcess.kill()
+    if (relayProcess) relayProcess.kill()
   })
 
   app.on('window-all-closed', () => app.quit())

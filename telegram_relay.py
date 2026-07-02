@@ -14,7 +14,30 @@ from env_config import load_dotenv
 load_dotenv()
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
-BRIDGE_URL = os.getenv("BRIDGE_URL", "http://localhost:5000/api/execute").strip()
+# Comma/space-separated Telegram user IDs and/or @usernames allowed to command
+# this bot. It can run shell commands on the PC, so it fails CLOSED: with no
+# allowlist set, every message is rejected. Numeric entries are user IDs
+# (from @userinfobot); anything else is treated as a username.
+ALLOWED_USER_IDS: set[int] = set()
+ALLOWED_USERNAMES: set[str] = set()
+_raw_allow = os.getenv("TELEGRAM_ALLOWED_USERS", "") or os.getenv("TELEGRAM_ALLOWED_USER_IDS", "")
+for _tok in _raw_allow.replace(",", " ").split():
+    _tok = _tok.strip().lstrip("@")
+    if _tok.isdigit():
+        ALLOWED_USER_IDS.add(int(_tok))
+    elif _tok:
+        ALLOWED_USERNAMES.add(_tok.lower())
+
+
+def is_authorized(user) -> bool:
+    if user is None:
+        return False
+    if user.id in ALLOWED_USER_IDS:
+        return True
+    return bool(user.username) and user.username.lower() in ALLOWED_USERNAMES
+# 127.0.0.1, not localhost: localhost resolves to ::1 first on this machine and
+# stalls ~2s per request before falling back to IPv4.
+BRIDGE_URL = os.getenv("BRIDGE_URL", "http://127.0.0.1:5000/api/execute").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = "gemini-2.5-flash-lite"
 GEMINI_URL = (
@@ -273,6 +296,10 @@ def chat_with_gemini(history: list[dict], system_instruction: str, use_tools: bo
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global message_count
     user_id = update.effective_user.id
+    if not is_authorized(update.effective_user):
+        logger.warning(f"Rejected message from unauthorized user {user_id} (@{update.effective_user.username})")
+        await update.message.reply_text("Unauthorized.")
+        return
     text = update.message.text
     if not text:
         return
@@ -329,6 +356,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         MAX_HIST = 30
         if len(history) > MAX_HIST:
             history = history[-MAX_HIST:]
+            # Never let the window start on a functionResponse/model turn — an
+            # orphaned functionResponse (its functionCall got sliced off) makes
+            # Gemini reject the whole request with a 400.
+            for i, msg in enumerate(history):
+                if msg.get("role") == "user" and any("text" in p for p in msg.get("parts", [])):
+                    history = history[i:]
+                    break
+            else:
+                history = []
+        # Shrink stored tool results — the model already used the full text this
+        # turn; resending multi-KB blobs on every future message wastes tokens.
+        for msg in history:
+            for part in msg.get("parts", []):
+                fr = part.get("functionResponse")
+                if fr:
+                    content = fr.get("response", {}).get("content")
+                    if isinstance(content, str) and len(content) > 1500:
+                        fr["response"]["content"] = content[:1500] + "... [truncated]"
         sessions[user_id] = history
 
         reply = clean_text(final_text) or "Done."
@@ -354,6 +399,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
+    if not is_authorized(update.effective_user):
+        return
     sessions.pop(user_id, None)
     await update.message.reply_text("Context cleared. Fresh start.")
 
@@ -390,6 +437,11 @@ def main():
     if not TELEGRAM_TOKEN:
         print("  TELEGRAM_TOKEN is missing from .env")
         return
+
+    if not ALLOWED_USER_IDS and not ALLOWED_USERNAMES:
+        print("  WARNING: TELEGRAM_ALLOWED_USERS is not set in .env —")
+        print("  ALL messages will be rejected. Add your Telegram username")
+        print("  or user ID (from @userinfobot) to use the bot.")
 
     print("  Polling for messages...\n")
 
