@@ -115,6 +115,44 @@ _history = []          # OpenAI-style messages for the LLM (single user)
 _display = []          # what the phone UI renders: {role: user|ai, text}
 _busy = threading.Lock()
 _status = {"busy": False, "tool": ""}   # live progress the UI polls while waiting
+_pending_coding = {"pending": False}    # asked "which project?" after a bare /coding
+
+_CANCEL_RE = re.compile(r"(nevermind|never ?mind|nvm|cancel|no|nope|nah|stop|forget it|nothing)[.! ]*$", re.IGNORECASE)
+
+
+def handle_command(text):
+    """Local /_ commands, same as desktop and Telegram. Returns the reply, or
+    None to send the message to the LLM instead."""
+    stripped = text.strip()
+    if _pending_coding["pending"] and not stripped.startswith(("/", "_")):
+        _pending_coding["pending"] = False
+        if _CANCEL_RE.fullmatch(stripped):
+            return "Okay, no coding session."
+        return call_bridge("open_coding_session", {"project": stripped})
+    if not stripped.startswith(("/", "_")):
+        return None
+    _pending_coding["pending"] = False
+    parts = stripped[1:].split(None, 1)
+    cmd = (parts[0] if parts else "").lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if cmd == "coding":
+        if not arg:
+            _pending_coding["pending"] = True
+            return "Which project do you want to code in?"
+        return call_bridge("open_coding_session", {"project": arg})
+    if cmd == "clear":
+        _history.clear()
+        _display.clear()
+        return "Context cleared. Fresh start."
+    if cmd in ("f", "app", "web"):
+        if not arg:
+            return f"Usage: /{cmd} <name>"
+        action = {"f": "open_folder", "app": "open_app", "web": "open_web"}[cmd]
+        key = {"f": "name", "app": "app", "web": "url"}[cmd]
+        return call_bridge(action, {key: arg})
+    if stripped.startswith("_"):
+        return f"Unknown command _{cmd}. Available: /coding <project>, /f <file/folder>, /app <name>, /web <site>, /clear"
+    return None  # unknown /commands fall through to the LLM, like the desktop
 
 
 def should_use_tools(text):
@@ -290,6 +328,10 @@ def chat(req: ChatReq, request: Request):
     try:
         _status.update(busy=True, tool="")
         _display.append({"role": "user", "text": text, "ts": int(time.time() * 1000)})
+        cmd_reply = handle_command(text)
+        if cmd_reply is not None:
+            _display.append({"role": "ai", "text": cmd_reply, "ts": int(time.time() * 1000)})
+            return {"text": cmd_reply, "tools": []}
         turn = slice_history(_history + [{"role": "user", "content": text}])
         tools_used = []
         try:

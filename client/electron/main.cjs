@@ -36,6 +36,7 @@ let bridgeProcess = null
 let relayProcess = null
 let phoneProcess = null
 let wallpaperModeActive = false
+let quitting = false
 
 function getDesktopBounds() {
   const displays = screen.getAllDisplays()
@@ -154,6 +155,14 @@ function startPhoneServer(projectRoot) {
   // Exits harmlessly on its own if ATLAS_PHONE_KEY isn't configured in .env.
   phoneProcess = spawn(pythonExe, [script], { cwd: path.join(projectRoot, 'phone'), windowsHide: true, stdio: 'ignore' })
   phoneProcess.on('error', err => console.error('[phone] spawn error:', err))
+  // The phone server is the remote lifeline — if it ever dies, resurrect it.
+  // (Unless it exited immediately, e.g. no ATLAS_PHONE_KEY — don't spin.)
+  const startedAt = Date.now()
+  phoneProcess.on('exit', () => {
+    if (!quitting && Date.now() - startedAt > 15000) {
+      setTimeout(() => startPhoneServer(projectRoot), 3000)
+    }
+  })
 }
 
 async function createWallpaperWindow() {
@@ -242,6 +251,7 @@ if (!gotLock) {
   })
 
   app.on('will-quit', () => {
+    quitting = true
     if (bridgeProcess) bridgeProcess.kill()
     if (relayProcess) relayProcess.kill()
     if (phoneProcess) phoneProcess.kill()
