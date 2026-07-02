@@ -265,10 +265,15 @@ function App() {
     setInput('')
     if (inputRef.current) inputRef.current.style.height = 'auto'
 
+    // Any slash command cancels a pending /coding project-name prompt — it
+    // must not swallow the next message as a project name.
+    if (pendingCodingRef.current && text.startsWith('/')) pendingCodingRef.current = false
+
     if (text === '/clear') {
       genRef.current++
       abortRef.current?.abort()
       abortRef.current = null
+      pendingCodingRef.current = false
       conversationRef.current = []
       setMessages([{ role: 'ai', text: 'Your personal agent is operational. How can I help?' }])
       setIsProcessing(false)
@@ -317,6 +322,13 @@ function App() {
     if (pendingCodingRef.current) {
       pendingCodingRef.current = false
       addMessage('user', text)
+      // Backing out ("nevermind", "cancel", ...) must not create a project
+      // folder named after the refusal.
+      const isCancel = /^(nevermind|never ?mind|nvm|cancel|cancel that|no|nope|nah|no thanks|forget it|forget about it|stop|exit|quit|nothing|none|actually no|don'?t|leave it)[.! ]*$/i.test(text)
+      if (isCancel) {
+        addMessage('ai', 'Okay, no coding session.')
+        return
+      }
       callBridge('open_coding_session', { project: text }).then(result => addMessage('ai', result))
       return
     }
