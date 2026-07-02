@@ -172,26 +172,28 @@
   #bar {
     display: flex; align-items: flex-end; gap: 8px;
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: 22px; padding: 7px 7px 7px 16px;
+    border-radius: 20px; padding: 5px 5px 5px 15px;
     backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
     transition: border-color .2s;
   }
   #bar:focus-within { border-color: rgba(59,130,246,.45); }
   #input {
     flex: 1; background: none; border: none; outline: none; resize: none;
-    color: var(--text); font-size: 16px; line-height: 24px; height: 24px; max-height: 110px;
-    font-family: inherit; padding: 0; transition: height .18s cubic-bezier(.2,.9,.3,1);
+    color: var(--text); font-size: 16px; line-height: 22px; height: 22px; max-height: 110px;
+    font-family: inherit; padding: 0; margin: 4px 0;
+    appearance: none; -webkit-appearance: none;
+    transition: height .18s cubic-bezier(.2,.9,.3,1);
   }
   #input::placeholder { color: var(--text-faint); }
   #send {
-    width: 34px; height: 34px; border-radius: 50%; border: none; flex-shrink: 0;
+    width: 30px; height: 30px; border-radius: 50%; border: none; flex-shrink: 0;
     background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff;
     display: flex; align-items: center; justify-content: center;
     transition: opacity .15s, transform .12s cubic-bezier(.2,.9,.3,1);
   }
   #send:active { transform: scale(.88); }
   #send:disabled { opacity: .35; }
-  #send svg { width: 15px; height: 15px; }
+  #send svg { width: 14px; height: 14px; }
 
   /* ── PIN gate ── */
   #gate {
@@ -384,7 +386,7 @@ async function send() {
   busy = true
   updateSendState()
   inputEl.value = ''
-  inputEl.style.height = '24px'   // animated collapse back to one line
+  inputEl.style.height = '22px'   // animated collapse back to one line
   addMsg('user', text)
   const working = addWorking()
   startStatusPolling(working)
@@ -500,7 +502,7 @@ inputEl.addEventListener('input', () => {
   // grow instantly while typing (the transition would jiggle per keystroke);
   // the animated collapse happens on send instead
   inputEl.style.transition = 'none'
-  inputEl.style.height = '24px'
+  inputEl.style.height = '22px'
   inputEl.style.height = Math.min(inputEl.scrollHeight, 110) + 'px'
   requestAnimationFrame(() => { inputEl.style.transition = '' })
   updateSendState()
