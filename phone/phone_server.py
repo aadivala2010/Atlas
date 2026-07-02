@@ -230,7 +230,9 @@ def check_key(request: Request):
 
 @app.get("/")
 def index():
-    return FileResponse(PHONE_DIR / "index.html")
+    # no-cache: Safari must revalidate on every launch, or the home-screen app
+    # keeps showing a stale copy of the UI after updates.
+    return FileResponse(PHONE_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/icon.png")
