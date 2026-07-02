@@ -4,6 +4,7 @@ JARVIS Telegram Relay using Gemini for cloud model inference.
 import logging
 import os
 import re
+import time
 
 import requests
 from telegram import Update
@@ -39,11 +40,12 @@ def is_authorized(user) -> bool:
 # stalls ~2s per request before falling back to IPv4.
 BRIDGE_URL = os.getenv("BRIDGE_URL", "http://127.0.0.1:5000/api/execute").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = "gemini-2.5-flash-lite"
-GEMINI_URL = (
-    f"https://generativelanguage.googleapis.com/v1beta/models/"
-    f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
-)
+# Same fallback chain as the bridge: one model having a bad moment (429/5xx)
+# must not kill the reply.
+GEMINI_MODELS = ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+
+def _gemini_url(model):
+    return f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
 
 logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -222,6 +224,7 @@ TOOLS = [{
 }]
 
 sessions: dict[int, list[dict]] = {}
+pending_coding: set[int] = set()   # users asked "which project?" after a bare _coding
 message_count = 0
 
 
@@ -283,14 +286,26 @@ def chat_with_gemini(history: list[dict], system_instruction: str, use_tools: bo
         payload["tools"] = TOOLS
         payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
 
-    response = requests.post(
-        GEMINI_URL,
-        json=payload,
-        headers={"Content-Type": "application/json"},
-        timeout=120,
-    )
-    response.raise_for_status()
-    return response.json()
+    last_error = None
+    for model in GEMINI_MODELS:
+        for attempt in range(3):
+            try:
+                response = requests.post(
+                    _gemini_url(model), json=payload,
+                    headers={"Content-Type": "application/json"}, timeout=120,
+                )
+                if response.status_code == 200:
+                    return response.json()
+                if response.status_code in (429, 500, 503) and attempt < 2:
+                    time.sleep(2 ** attempt)
+                    continue
+                last_error = f"{model} -> {response.status_code}"
+                break
+            except requests.RequestException as exc:
+                last_error = f"{model} -> {exc}"
+                if attempt < 2:
+                    time.sleep(2 ** attempt)
+    raise RuntimeError(f"All Gemini models unavailable ({last_error}). Try again in a minute.")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -304,16 +319,29 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not text:
         return
 
+    # A bare _coding asked "which project?" — the next plain message is the
+    # answer (a _command instead cancels the question and runs normally).
+    if user_id in pending_coding and not text.strip().startswith("_"):
+        pending_coding.discard(user_id)
+        reply = text.strip()
+        if re.fullmatch(r"(nevermind|never ?mind|nvm|cancel|no|nope|nah|stop|forget it|nothing)[.! ]*", reply, re.IGNORECASE):
+            await update.message.reply_text("Okay, no coding session.")
+            return
+        await update.message.reply_text(call_bridge("open_coding_session", {"project": reply}))
+        return
+
     # Underscore commands — Telegram reserves /commands for its own bot menu
     # (the TEXT & ~COMMAND filter never even delivers them), so _ is the
     # remote-command prefix. Handled directly, no LLM round trip.
     if text.strip().startswith("_"):
+        pending_coding.discard(user_id)
         parts = text.strip()[1:].split(None, 1)
         cmd = (parts[0] if parts else "").lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
         if cmd == "coding":
             if not arg:
-                await update.message.reply_text("Usage: _coding <project name>")
+                pending_coding.add(user_id)
+                await update.message.reply_text("Which project do you want to code in?")
                 return
             await update.message.reply_text(call_bridge("open_coding_session", {"project": arg}))
             return
@@ -443,7 +471,7 @@ def main():
     print("  JARVIS Telegram Relay")
     print("  Bot: @Aadi_Personal_Bot")
     print("=" * 60)
-    print(f"  Model: {GEMINI_MODEL}")
+    print(f"  Models: {', '.join(GEMINI_MODELS)}")
 
     try:
         requests.get("http://localhost:5000/docs", timeout=2)
@@ -457,7 +485,7 @@ def main():
 
     try:
         test_response = requests.post(
-            GEMINI_URL,
+            _gemini_url(GEMINI_MODELS[0]),
             json={"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
             headers={"Content-Type": "application/json"},
             timeout=10,
