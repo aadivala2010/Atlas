@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Atlas">
+<meta name="theme-color" content="#05070f">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
+<title>Atlas</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #05070f;
+    color: #e8ecf4;
+    overflow: hidden;
+  }
+  .bg {
+    position: fixed; inset: 0; z-index: 0;
+    background:
+      radial-gradient(60% 45% at 15% 0%, rgba(59,130,246,.28), transparent 65%),
+      radial-gradient(55% 40% at 90% 8%, rgba(168,85,247,.22), transparent 65%),
+      radial-gradient(70% 55% at 50% 110%, rgba(6,182,212,.12), transparent 70%),
+      #05070f;
+  }
+  #shell {
+    position: relative; z-index: 1;
+    display: flex; flex-direction: column;
+    height: 100dvh;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 18px 10px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #34d399; box-shadow: 0 0 10px rgba(52,211,153,.9); }
+  .dot.off { background: #f87171; box-shadow: 0 0 10px rgba(248,113,113,.9); }
+  h1 { font-size: 17px; font-weight: 700; letter-spacing: 4px; }
+  #clear-btn {
+    background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.1);
+    color: #aab3c5; font-size: 12px; padding: 6px 12px; border-radius: 999px;
+  }
+  #messages {
+    flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 6px 14px 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg { max-width: 84%; display: flex; flex-direction: column; gap: 3px; }
+  .msg.user { align-self: flex-end; align-items: flex-end; }
+  .msg.ai   { align-self: flex-start; align-items: flex-start; }
+  .who { font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase; color: #8b93a7; padding: 0 4px; }
+  .bubble {
+    padding: 10px 14px; border-radius: 18px; font-size: 15px; line-height: 1.45;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .user .bubble { background: linear-gradient(135deg, #2563eb, #3b82f6); border-bottom-right-radius: 6px; }
+  .ai .bubble   { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.08); border-bottom-left-radius: 6px; }
+  .tools { font-size: 10.5px; color: #7c86a0; padding: 0 4px; }
+  .typing { display: inline-flex; gap: 5px; padding: 4px 2px; }
+  .typing span { width: 7px; height: 7px; border-radius: 50%; background: #64748b; animation: b 1.2s infinite; }
+  .typing span:nth-child(2) { animation-delay: .15s; } .typing span:nth-child(3) { animation-delay: .3s; }
+  @keyframes b { 0%, 60%, 100% { transform: translateY(0); opacity: .5; } 30% { transform: translateY(-5px); opacity: 1; } }
+  #dock { padding: 8px 12px 10px; }
+  #bar {
+    display: flex; align-items: flex-end; gap: 8px;
+    background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.1);
+    border-radius: 22px; padding: 8px 8px 8px 16px;
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  }
+  #input {
+    flex: 1; background: none; border: none; outline: none; resize: none;
+    color: #e8ecf4; font-size: 16px; line-height: 1.4; max-height: 96px; font-family: inherit;
+  }
+  #input::placeholder { color: #6b7488; }
+  #send {
+    width: 36px; height: 36px; border-radius: 50%; border: none; flex-shrink: 0;
+    background: linear-gradient(135deg, #2563eb, #7c3aed); color: #fff;
+    display: flex; align-items: center; justify-content: center; font-size: 16px;
+  }
+  #send:disabled { opacity: .4; }
+  /* key screen */
+  #gate {
+    position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px; padding: 30px;
+    background: rgba(5,7,15,.92); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
+  #gate img { width: 76px; height: 76px; border-radius: 18px; }
+  #gate h2 { font-size: 20px; letter-spacing: 5px; }
+  #gate p { color: #8b93a7; font-size: 13px; text-align: center; line-height: 1.5; }
+  #key {
+    width: 100%; max-width: 280px; text-align: center; font-size: 18px; letter-spacing: 2px;
+    padding: 12px; border-radius: 14px; border: 1px solid rgba(255,255,255,.15);
+    background: rgba(255,255,255,.07); color: #e8ecf4; outline: none;
+  }
+  #unlock {
+    width: 100%; max-width: 280px; padding: 13px; border: none; border-radius: 14px;
+    background: linear-gradient(135deg, #2563eb, #7c3aed); color: #fff; font-size: 15px; font-weight: 600;
+  }
+  #gate .err { color: #f87171; font-size: 13px; min-height: 18px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+
+<div id="gate" class="hidden">
+  <img src="/icon.png" alt="">
+  <h2>ATLAS</h2>
+  <p>Enter your Atlas PIN</p>
+  <input id="key" type="password" inputmode="numeric" pattern="[0-9]*" placeholder="PIN" autocomplete="off">
+  <button id="unlock">Unlock</button>
+  <div class="err" id="gate-err"></div>
+</div>
+
+<div id="shell">
+  <header>
+    <div class="brand"><div class="dot" id="status-dot"></div><h1>ATLAS</h1></div>
+    <button id="clear-btn">Clear</button>
+  </header>
+  <div id="messages"></div>
+  <div id="dock">
+    <div id="bar">
+      <textarea id="input" rows="1" placeholder="Tell Atlas what to do..."></textarea>
+      <button id="send">&#10148;</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id)
+const messagesEl = $('messages'), inputEl = $('input'), sendBtn = $('send')
+let busy = false
+
+const getKey = () => localStorage.getItem('atlas_key') || ''
+const headers = () => ({ 'Content-Type': 'application/json', 'X-Atlas-Key': getKey() })
+
+function addMsg(role, text, tools) {
+  const wrap = document.createElement('div')
+  wrap.className = 'msg ' + role
+  const who = document.createElement('div')
+  who.className = 'who'
+  who.textContent = role === 'user' ? 'You' : 'Atlas'
+  const bubble = document.createElement('div')
+  bubble.className = 'bubble'
+  bubble.textContent = text
+  wrap.append(who, bubble)
+  if (tools && tools.length) {
+    const t = document.createElement('div')
+    t.className = 'tools'
+    t.textContent = 'used: ' + [...new Set(tools)].join(', ')
+    wrap.append(t)
+  }
+  messagesEl.append(wrap)
+  messagesEl.scrollTop = messagesEl.scrollHeight
+  return wrap
+}
+
+function addTyping() {
+  const wrap = addMsg('ai', '')
+  wrap.querySelector('.bubble').innerHTML = '<div class="typing"><span></span><span></span><span></span></div>'
+  return wrap
+}
+
+async function send() {
+  const text = inputEl.value.trim()
+  if (!text || busy) return
+  busy = true; sendBtn.disabled = true
+  inputEl.value = ''; inputEl.style.height = 'auto'
+  addMsg('user', text)
+  const typing = addTyping()
+  try {
+    const res = await fetch('/api/chat', { method: 'POST', headers: headers(), body: JSON.stringify({ message: text }) })
+    const data = await res.json()
+    typing.remove()
+    if (res.status === 401 || res.status === 423) { showGate(data.detail); return }
+    if (!res.ok) { addMsg('ai', 'Error: ' + (data.detail || res.status)); return }
+    addMsg('ai', data.text, data.tools)
+  } catch (e) {
+    typing.remove()
+    addMsg('ai', 'Error: cannot reach the laptop. Same Wi-Fi? Is Atlas Phone running?')
+    setDot(false)
+  } finally {
+    busy = false; sendBtn.disabled = false
+  }
+}
+
+function setDot(ok) { $('status-dot').classList.toggle('off', !ok) }
+
+function showGate(err) {
+  $('gate').classList.remove('hidden')
+  $('gate-err').textContent = err || ''
+  $('key').focus()
+}
+
+async function tryUnlock() {
+  localStorage.setItem('atlas_key', $('key').value.trim())
+  $('gate-err').textContent = ''
+  const ok = await boot()
+  if (!ok) $('gate-err').textContent = 'Wrong PIN.'
+}
+
+async function boot() {
+  try {
+    const res = await fetch('/api/ping', { headers: headers() })
+    if (!res.ok) { setDot(false); showGate(res.status === 423 ? 'Locked out for a few minutes.' : '') ; return false }
+    setDot(true)
+    $('gate').classList.add('hidden')
+    const h = await fetch('/api/history', { headers: headers() }).then(r => r.json())
+    messagesEl.innerHTML = ''
+    if (!h.messages || !h.messages.length) addMsg('ai', 'Your personal agent is operational. How can I help?')
+    else h.messages.forEach(m => addMsg(m.role, m.text))
+    return true
+  } catch { setDot(false); showGate('Cannot reach the laptop.'); return false }
+}
+
+sendBtn.onclick = send
+inputEl.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } })
+inputEl.addEventListener('input', () => { inputEl.style.height = 'auto'; inputEl.style.height = Math.min(inputEl.scrollHeight, 96) + 'px' })
+$('unlock').onclick = tryUnlock
+$('key').addEventListener('keydown', e => { if (e.key === 'Enter') tryUnlock() })
+$('clear-btn').onclick = async () => {
+  await fetch('/api/clear', { method: 'POST', headers: headers() }).catch(() => {})
+  messagesEl.innerHTML = ''
+  addMsg('ai', 'Your personal agent is operational. How can I help?')
+}
+boot()
+</script>
+</body>
+</html>

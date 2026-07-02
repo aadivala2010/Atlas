@@ -34,6 +34,7 @@ async function getProjectRoot() {
 let mainWindow = null
 let bridgeProcess = null
 let relayProcess = null
+let phoneProcess = null
 let wallpaperModeActive = false
 
 function getDesktopBounds() {
@@ -145,6 +146,16 @@ function startRelay(projectRoot) {
   relayProcess.on('error', err => console.error('[relay] spawn error:', err))
 }
 
+function startPhoneServer(projectRoot) {
+  const pythonExe = path.join(projectRoot, '.venv', 'Scripts', 'python.exe')
+  const script = path.join(projectRoot, 'phone', 'phone_server.py')
+  if (!fs.existsSync(pythonExe) || !fs.existsSync(script)) return
+  killPortHolder(5050)
+  // Exits harmlessly on its own if ATLAS_PHONE_KEY isn't configured in .env.
+  phoneProcess = spawn(pythonExe, [script], { cwd: path.join(projectRoot, 'phone'), windowsHide: true, stdio: 'ignore' })
+  phoneProcess.on('error', err => console.error('[phone] spawn error:', err))
+}
+
 async function createWallpaperWindow() {
   const bounds = getDesktopBounds()
 
@@ -225,6 +236,7 @@ if (!gotLock) {
 
     startBridge(projectRoot)
     startRelay(projectRoot)
+    startPhoneServer(projectRoot)
     await waitForBridge()
     await createWallpaperWindow()
   })
@@ -232,6 +244,7 @@ if (!gotLock) {
   app.on('will-quit', () => {
     if (bridgeProcess) bridgeProcess.kill()
     if (relayProcess) relayProcess.kill()
+    if (phoneProcess) phoneProcess.kill()
   })
 
   app.on('window-all-closed', () => app.quit())
