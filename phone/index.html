@@ -28,14 +28,19 @@
     --radius: 18px;
     --vh: 100dvh;
   }
-  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
   html, body { height: 100%; overscroll-behavior: none; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
     background: var(--bg); color: var(--text);
     overflow: hidden; touch-action: manipulation;
     -webkit-font-smoothing: antialiased;
+    /* fixed body: iOS can't pan the page when the keyboard opens — the app
+       is repositioned against the visual viewport in JS instead */
+    position: fixed; inset: 0; width: 100%;
+    user-select: none; -webkit-user-select: none;
   }
+  .bubble, #input, #key { user-select: text; -webkit-user-select: text; }
   .bg {
     position: fixed; inset: 0; z-index: 0; pointer-events: none;
     background:
@@ -190,7 +195,8 @@
 
   /* ── PIN gate ── */
   #gate {
-    position: fixed; inset: 0; z-index: 10; display: none; flex-direction: column;
+    position: fixed; top: 0; left: 0; right: 0; height: var(--vh);
+    z-index: 10; display: none; flex-direction: column;
     align-items: center; justify-content: center; gap: 20px; padding: 32px;
     background: rgba(5,7,15,.94); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   }
@@ -267,14 +273,24 @@ const SUGGESTIONS = [
 const getKey = () => localStorage.getItem('atlas_key') || ''
 const headers = () => ({ 'Content-Type': 'application/json', 'X-Atlas-Key': getKey() })
 
-// ── viewport: keep the dock above the iOS keyboard ──
+// ── viewport: pin the app to the visual viewport so the keyboard behaves ──
+// iOS pans the whole page up when the keyboard opens (before any resize event
+// fires), which used to fling the UI off-screen. Fix: size the app to the
+// visual viewport, translate it down by however far iOS panned, and undo the
+// page scroll.
+const appEl = $('app')
 function fitViewport() {
   const vv = window.visualViewport
   document.documentElement.style.setProperty('--vh', (vv ? vv.height : window.innerHeight) + 'px')
+  if (vv) appEl.style.transform = vv.offsetTop ? `translateY(${vv.offsetTop}px)` : ''
+  if (window.scrollY) window.scrollTo(0, 0)
 }
 if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', () => { fitViewport(); scrollToBottom(true) })
+  window.visualViewport.addEventListener('scroll', fitViewport)
 }
+window.addEventListener('focusin', () => { setTimeout(fitViewport, 300); setTimeout(fitViewport, 650) })
+window.addEventListener('focusout', () => setTimeout(fitViewport, 300))
 fitViewport()
 
 // ── connection state ──
@@ -294,18 +310,18 @@ function scrollToBottom(force) {
 scrollEl.addEventListener('scroll', () => { if (nearBottom()) $('jump').classList.remove('show') })
 $('jump').onclick = () => { scrollEl.scrollTop = scrollEl.scrollHeight; $('jump').classList.remove('show') }
 
-function timeNow() {
-  return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+function fmtTime(ts) {
+  return new Date(ts || Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 }
 
-function addMsg(role, text, tools) {
+function addMsg(role, text, tools, ts) {
   $('empty')?.remove()
   const wrap = document.createElement('div')
   wrap.className = 'msg ' + role
   if (role !== 'sys') {
     const who = document.createElement('div')
     who.className = 'who'
-    who.textContent = (role === 'user' ? 'You' : 'Atlas') + ' · ' + timeNow()
+    who.textContent = (role === 'user' ? 'You' : 'Atlas') + ' · ' + fmtTime(ts)
     wrap.append(who)
   }
   const bubble = document.createElement('div')
@@ -382,9 +398,15 @@ async function send() {
     setOnline(true)
     addMsg('ai', data.text, data.tools)
   } catch {
-    working.remove()
-    addMsg('sys', 'Couldn’t reach the laptop. Is it awake? Is Tailscale on?')
-    setOnline(false)
+    // The connection dropped but the laptop may still be working (iOS suspends
+    // the app, Safari times out long requests). Wait for it to finish and pull
+    // the answer from history instead of losing it.
+    const recovered = await recoverReply(working)
+    if (!recovered) {
+      working.remove()
+      addMsg('sys', 'Couldn’t reach the laptop. Is it awake? Is Tailscale on?')
+      setOnline(false)
+    }
   } finally {
     stopStatusPolling()
     busy = false
@@ -393,6 +415,26 @@ async function send() {
 }
 
 function updateSendState() { sendBtn.disabled = busy || !inputEl.value.trim() }
+
+async function recoverReply(working) {
+  for (let i = 0; i < 45; i++) {           // up to ~90s of patience
+    await new Promise(r => setTimeout(r, 2000))
+    try {
+      const s = await fetch('/api/status', { headers: headers() }).then(r => r.json())
+      if (s.busy) continue                 // laptop is still working — keep waiting
+      const h = await fetch('/api/history', { headers: headers() }).then(r => r.json())
+      const last = h.messages?.[h.messages.length - 1]
+      if (last && last.role === 'ai') {
+        working.remove()
+        setOnline(true)
+        addMsg('ai', last.text, null, last.ts)
+        return true
+      }
+      return false
+    } catch {}                             // still unreachable — retry
+  }
+  return false
+}
 
 // ── PIN gate ──
 function showGate(err) {
@@ -423,7 +465,7 @@ async function boot() {
     if (!h.messages || !h.messages.length) showEmpty()
     else {
       messagesEl.innerHTML = ''
-      h.messages.forEach(m => addMsg(m.role, m.text))
+      h.messages.forEach(m => addMsg(m.role, m.text, null, m.ts))
     }
     scrollEl.scrollTop = scrollEl.scrollHeight
     return true
@@ -449,6 +491,10 @@ setInterval(() => {
 
 // ── wiring ──
 sendBtn.onclick = send
+// keep the keyboard open when tapping send, like a native messenger —
+// preventing mousedown/pointerdown stops the textarea from losing focus
+sendBtn.addEventListener('pointerdown', e => e.preventDefault())
+sendBtn.addEventListener('mousedown', e => e.preventDefault())
 inputEl.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } })
 inputEl.addEventListener('input', () => {
   // grow instantly while typing (the transition would jiggle per keystroke);

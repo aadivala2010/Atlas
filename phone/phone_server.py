@@ -289,7 +289,7 @@ def chat(req: ChatReq, request: Request):
         return JSONResponse(status_code=409, content={"detail": "Atlas is still working on the previous message."})
     try:
         _status.update(busy=True, tool="")
-        _display.append({"role": "user", "text": text})
+        _display.append({"role": "user", "text": text, "ts": int(time.time() * 1000)})
         turn = slice_history(_history + [{"role": "user", "content": text}])
         tools_used = []
         try:
@@ -298,7 +298,7 @@ def chat(req: ChatReq, request: Request):
             answer = f"Error: {e}"
             new_history = turn
         _history[:] = slice_history(trim_for_storage(new_history))
-        _display.append({"role": "ai", "text": answer})
+        _display.append({"role": "ai", "text": answer, "ts": int(time.time() * 1000)})
         return {"text": answer, "tools": tools_used}
     finally:
         _status.update(busy=False, tool="")
