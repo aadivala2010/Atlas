@@ -25,7 +25,7 @@ async function getProjectRoot() {
     message: 'Pick the folder that contains bridge.py',
     properties: ['openDirectory'],
   })
-  if (result.canceled || !result.filePaths[0]) { app.quit(); return null }
+  if (result.canceled || !result.filePaths[0]) { quitAtlas(); return null }
   const projectRoot = result.filePaths[0]
   writeConfig({ ...cfg, projectRoot })
   return projectRoot
@@ -37,6 +37,14 @@ let relayProcess = null
 let phoneProcess = null
 let wallpaperModeActive = false
 let quitting = false
+
+// Hard rule: Atlas never closes itself. The ONLY sanctioned exit is an explicit
+// user action routed through quitAtlas(); everything else (window closes,
+// programmatic app.quit() calls, errors) is blocked or recovered from.
+function quitAtlas() {
+  quitting = true
+  app.quit()
+}
 
 function getDesktopBounds() {
   const displays = screen.getAllDisplays()
@@ -125,9 +133,10 @@ function startBridge(projectRoot) {
   const pythonExe = path.join(projectRoot, '.venv', 'Scripts', 'python.exe')
   const bridgeScript = path.join(projectRoot, 'bridge.py')
   if (!fs.existsSync(pythonExe)) {
+    // Stay alive even without a bridge — the window's injection loop just keeps
+    // retrying. Atlas never closes itself over an error.
     dialog.showErrorBox('Atlas — Bridge Error',
       `Python venv not found at:\n${pythonExe}\n\nRun setup_atlas.bat first.`)
-    app.quit()
     return
   }
   killPortHolder(5000)
@@ -193,6 +202,19 @@ async function createWallpaperWindow() {
   // Inject into WorkerW before showing so there's no flash as a normal window.
   // Never show at full-desktop size unless the injection is confirmed: an
   // uninjected frameless window is a normal top-level window and covers the taskbar.
+  // Atlas never closes itself: swallow close requests, and if the window is
+  // somehow destroyed anyway (crash, external kill), respawn it.
+  mainWindow.on('close', (e) => {
+    if (!quitting) e.preventDefault()
+  })
+  mainWindow.on('closed', () => {
+    mainWindow = null
+    if (!quitting) setTimeout(() => createWallpaperWindow(), 1000)
+  })
+  mainWindow.webContents.on('render-process-gone', () => {
+    if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload()
+  })
+
   wallpaperModeActive = await enableWallpaperMode()
   if (!wallpaperModeActive) {
     mainWindow.setBounds(screen.getPrimaryDisplay().workArea)
@@ -205,23 +227,22 @@ async function createWallpaperWindow() {
     })
   }
   mainWindow.show()
-
-  // Re-fit to the desktop whenever monitors are connected/disconnected —
-  // bounds are otherwise frozen at launch-time display config (e.g. zoomed-looking
-  // content if a monitor that was present at launch gets unplugged later).
-  const refitBounds = () => {
-    if (!mainWindow) return
-    mainWindow.setBounds(wallpaperModeActive ? getDesktopBounds() : screen.getPrimaryDisplay().workArea)
-  }
-  screen.on('display-added', refitBounds)
-  screen.on('display-removed', refitBounds)
-  screen.on('display-metrics-changed', refitBounds)
 }
 
-// Revert: restore original Windows wallpaper and quit
+// Re-fit to the desktop whenever monitors are connected/disconnected —
+// bounds are otherwise frozen at launch-time display config (e.g. zoomed-looking
+// content if a monitor that was present at launch gets unplugged later).
+// Registered once (in whenReady) so window respawns don't stack duplicates.
+const refitBounds = () => {
+  if (!mainWindow) return
+  mainWindow.setBounds(wallpaperModeActive ? getDesktopBounds() : screen.getPrimaryDisplay().workArea)
+}
+
+// Revert: restore original Windows wallpaper and quit. This (Ctrl+Shift+W in
+// the renderer) is the ONLY way Atlas exits.
 ipcMain.handle('revert-wallpaper', async () => {
   await callBridge({ action: 'set_wallpaper_mode', data: { hwnd: getHwnd(), enable: false } })
-  app.quit()
+  quitAtlas()
 })
 
 // Single-instance lock
@@ -246,8 +267,18 @@ if (!gotLock) {
     startBridge(projectRoot)
     startRelay(projectRoot)
     startPhoneServer(projectRoot)
+    screen.on('display-added', refitBounds)
+    screen.on('display-removed', refitBounds)
+    screen.on('display-metrics-changed', refitBounds)
+
     await waitForBridge()
     await createWallpaperWindow()
+  })
+
+  // Backstop: block any quit that didn't come through quitAtlas() — Atlas
+  // never closes itself.
+  app.on('before-quit', (e) => {
+    if (!quitting) e.preventDefault()
   })
 
   app.on('will-quit', () => {
@@ -257,5 +288,6 @@ if (!gotLock) {
     if (phoneProcess) phoneProcess.kill()
   })
 
-  app.on('window-all-closed', () => app.quit())
+  // Never quit when windows close — the 'closed' handler respawns the window.
+  app.on('window-all-closed', () => {})
 }
