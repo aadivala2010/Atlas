@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, screen } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, screen, shell } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const http = require('http')
@@ -198,6 +198,21 @@ async function createWallpaperWindow() {
   } else {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
   }
+
+  // Chat links must open in the real browser. This window is the desktop
+  // wallpaper — letting it navigate to a URL (or spawn a child window) would
+  // replace/cover the UI. Route every http(s) link to the default browser and
+  // keep the wallpaper window on the app itself.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (/^https?:\/\//i.test(url) && !url.startsWith('http://localhost:5173')) {
+      e.preventDefault()
+      shell.openExternal(url)
+    }
+  })
 
   // Inject into WorkerW before showing so there's no flash as a normal window.
   // Never show at full-desktop size unless the injection is confirmed: an

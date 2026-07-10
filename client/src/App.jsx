@@ -31,6 +31,8 @@ LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "f
 
 FOCUS: Only act on Aadi's latest message. Earlier messages are context only — never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
 
+LINKS: To open a link you MUST actually call open_web with that exact URL — never say you opened a link without calling open_web. If a saved preference tells you to open links, call open_web once for EVERY link in your answer (all of them, not just the first), then still list the URLs in your reply so Aadi has them.
+
 Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, save_preference, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
 
 find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
@@ -147,6 +149,15 @@ function App() {
   const addMessage = useCallback((role, text) => {
     setMessages(prev => [...prev, { role, text: role === 'ai' ? stripMarkdown(text) : text }])
   }, [])
+
+  // Turn bare URLs in a message into clickable links. In the packaged app the
+  // click is caught by main.cjs's window-open handler and opened in the real
+  // browser; in the plain browser build it's a normal new-tab link.
+  const linkify = (text) => String(text)
+    .split(/(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g)
+    .map((part, i) => /^https?:\/\//i.test(part)
+      ? <a key={i} href={part} target="_blank" rel="noreferrer" className="msg-link">{part}</a>
+      : part)
 
   const stopSpeaking = () => {
     if (audioRef.current) {
@@ -592,7 +603,7 @@ function App() {
               {messages.map((msg, i) => (
                 <div key={i} className={`msg ${msg.role}`}>
                   <div className="msg-meta"><span className="msg-who">{msg.role === 'user' ? 'You' : 'Atlas'}</span></div>
-                  <div className="msg-bubble">{msg.text}</div>
+                  <div className="msg-bubble">{linkify(msg.text)}</div>
                 </div>
               ))}
               {isProcessing && (

@@ -176,6 +176,17 @@ html, body, #root {
   box-shadow: 0 2px 16px rgba(0,0,0,.6);
 }
 
+.msg-link {
+  color: #5aa2ff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.msg-link:hover { color: #8bc0ff; }
+.ui-layer[data-theme="light"] .msg-link { color: #1a63d6; }
+.ui-layer[data-theme="light"] .msg-link:hover { color: #0d47a1; }
+
 .ui-layer[data-theme="light"] .msg.ai .msg-bubble {
   background: #f0f4f8;
   border: 1px solid var(--border);
