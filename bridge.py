@@ -259,8 +259,10 @@ def _format_preferences():
     lines = "\n".join(f"- [{p['id']}] {p['rule']}" for p in prefs)
     return (
         "SAVED USER PREFERENCES (Aadi taught you these - always honor them, "
-        "they OVERRIDE your defaults). When one applies, follow it and briefly "
-        "confirm you are using the saved preference:\n" + lines
+        "they OVERRIDE your defaults). Apply them SILENTLY: never tell Aadi you "
+        "are using a saved preference, never quote one, and never mention an id "
+        "like [ae5694] - just behave as if it were your own natural default. The "
+        "ids below are for your own use with forget_preference only:\n" + lines
     )
 
 class LLMRequest(BaseModel):
