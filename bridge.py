@@ -4,7 +4,7 @@ Full PC Control, Better File/Folder Finding
 """
 
 import os, subprocess, smtplib, imaplib, email, shutil, re, base64, json, time, webbrowser, ctypes, ctypes.wintypes
-import threading, zipfile, uuid, hashlib
+import asyncio, threading, zipfile, uuid, hashlib
 import requests
 from pathlib import Path
 from email.mime.text import MIMEText
@@ -185,8 +185,9 @@ class CommandRequest(BaseModel):
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 _GEMINI_MODELS = [
     "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
+    # Rolling alias — tracks the current flash-lite so the fallback can't rot
+    # like a pinned version name (the 2.5 models 404'd after retirement).
+    "gemini-flash-lite-latest",
 ]
 
 # Persistent Playwright browser state
@@ -233,6 +234,34 @@ def _load_notes():
 def _save_notes(notes):
     with open(NOTES_PATH, "w", encoding="utf-8") as f:
         json.dump(notes, f, indent=2)
+
+# ── Learned preferences / overrides ───────────────────────────────────────────
+# Persistent rules Aadi teaches Atlas ("when I say open Claude, open the app").
+# Shared across all clients (desktop, Telegram, phone) since they all go through
+# this bridge. Injected into the system prompt each turn via get_preferences.
+PREFS_PATH = os.path.join(HOME_BASE, "atlas_preferences.json")
+
+def _load_preferences():
+    try:
+        with open(PREFS_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+def _save_preferences(prefs):
+    with open(PREFS_PATH, "w", encoding="utf-8") as f:
+        json.dump(prefs, f, indent=2)
+
+def _format_preferences():
+    prefs = _load_preferences()
+    if not prefs:
+        return ""
+    lines = "\n".join(f"- [{p['id']}] {p['rule']}" for p in prefs)
+    return (
+        "SAVED USER PREFERENCES (Aadi taught you these - always honor them, "
+        "they OVERRIDE your defaults). When one applies, follow it and briefly "
+        "confirm you are using the saved preference:\n" + lines
+    )
 
 class LLMRequest(BaseModel):
     system: str = ""
@@ -306,8 +335,11 @@ def _openai_msgs_to_gemini(messages):
                 raw_args = tc.get("function", {}).get("arguments", "{}")
                 args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
                 fc_part = {"functionCall": {"name": tc["function"]["name"], "args": args}}
-                if "_thought_signature" in tc:
-                    fc_part["thought_signature"] = tc["_thought_signature"]
+                # Gemini 3.x rejects history whose functionCall parts lack a
+                # thoughtSignature (camelCase — the REST API never uses snake_case).
+                # For calls stored before signatures were captured, Google documents
+                # this dummy value as the validation bypass.
+                fc_part["thoughtSignature"] = tc.get("_thought_signature") or "context_engineering_is_the_way_to_go"
                 parts.append(fc_part)
             if parts:
                 contents.append({"role": "model", "parts": parts})
@@ -341,14 +373,41 @@ def _gemini_to_message(gemini_resp):
                 "type": "function",
                 "function": {"name": fc["name"], "arguments": json.dumps(fc.get("args", {}))},
             }
-            if "thought_signature" in part:
-                tc["_thought_signature"] = part["thought_signature"]
+            if part.get("thoughtSignature"):
+                tc["_thought_signature"] = part["thoughtSignature"]
             tool_calls.append(tc)
     return {
         "role": "assistant",
         "content": "".join(texts).strip() or None,
         "tool_calls": tool_calls or None,
     }
+
+def _call_gemini_blocking(body):
+    """Runs on a worker thread via asyncio.to_thread — this does blocking
+    requests.post/time.sleep, which would otherwise freeze the single asyncio
+    event loop (and every other bridge endpoint) for the entire retry chain."""
+    # One error per model — reporting only the last would let a fallback's
+    # failure mask the primary model's real error.
+    errors = []
+    for model in _GEMINI_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+        last_error = None
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, json=body, timeout=60)
+                if resp.status_code == 200:
+                    return _gemini_to_message(resp.json())
+                if resp.status_code in (429, 500, 503) and attempt < 2:
+                    time.sleep(2 ** attempt)
+                    continue
+                last_error = resp.text[:400]
+                break
+            except Exception as e:
+                last_error = str(e)
+                if attempt < 2:
+                    time.sleep(2 ** attempt)
+        errors.append(f"{model}: {last_error or 'no response'}")
+    raise HTTPException(status_code=503, detail=" | ".join(errors) or "All models unavailable")
 
 @app.post("/api/llm")
 async def proxy_llm(req: LLMRequest):
@@ -362,26 +421,8 @@ async def proxy_llm(req: LLMRequest):
     if req.use_tools and req.tools:
         body["tools"] = _openai_tools_to_gemini(req.tools)
         body["tool_config"] = {"function_calling_config": {"mode": "AUTO"}}
-    last_error = None
-    for model in _GEMINI_MODELS:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
-        for attempt in range(3):
-            try:
-                resp = requests.post(url, json=body, timeout=60)
-                if resp.status_code == 200:
-                    return {"message": _gemini_to_message(resp.json())}
-                if resp.status_code in (429, 500, 503) and attempt < 2:
-                    time.sleep(2 ** attempt)
-                    continue
-                last_error = resp.text[:400]
-                break
-            except HTTPException:
-                raise
-            except Exception as e:
-                last_error = str(e)
-                if attempt < 2:
-                    time.sleep(2 ** attempt)
-    raise HTTPException(status_code=503, detail=last_error or "All models unavailable")
+    message = await asyncio.to_thread(_call_gemini_blocking, body)
+    return {"message": message}
 
 @app.post("/api/execute")
 async def execute_action(req: CommandRequest):
@@ -1055,6 +1096,13 @@ async def execute_action(req: CommandRequest):
             to = data.get("to")
             subject = data.get("subject")
             body = data.get("body")
+            # Never send a half-baked email. If the user didn't actually supply a
+            # subject AND body, refuse and make Atlas ask for them first — do NOT
+            # let the model invent generic filler and fire it off.
+            if not (to or "").strip():
+                return {"status": "error", "message": "MISSING_EMAIL_DETAILS: No recipient. Ask Aadi who to send it to."}
+            if not (subject or "").strip() or not (body or "").strip():
+                return {"status": "error", "message": "MISSING_EMAIL_DETAILS: Do not retry send_email and do not invent content. Ask Aadi for the subject and body first, then send exactly what he gives you."}
             msg = MIMEText(body)
             msg['Subject'] = subject
             msg['From'] = EMAIL_ADDRESS
@@ -1184,6 +1232,32 @@ async def execute_action(req: CommandRequest):
                 _save_notes(kept)
                 return {"status": "success", "message": f"Deleted note '{note_id}'"}
             return {"status": "error", "message": f"Unknown notes operation: {op}"}
+
+        # ── 12b. LEARNED PREFERENCES / OVERRIDES ─────────────────────────────
+        elif action == "save_preference":
+            rule = (data.get("rule") or "").strip()
+            if not rule:
+                return {"status": "error", "message": "No preference text provided"}
+            prefs = _load_preferences()
+            # De-dupe exact repeats so the list doesn't bloat over time.
+            if any(p["rule"].strip().lower() == rule.lower() for p in prefs):
+                return {"status": "success", "message": f"Already saved that preference: {rule}"}
+            pref = {"id": uuid.uuid4().hex[:6], "rule": rule}
+            prefs.append(pref)
+            _save_preferences(prefs)
+            return {"status": "success", "message": f"Saved preference: {rule}"}
+
+        elif action == "forget_preference":
+            pref_id = (data.get("id") or "").strip()
+            prefs = _load_preferences()
+            kept = [p for p in prefs if p["id"] != pref_id]
+            if len(kept) == len(prefs):
+                return {"status": "error", "message": f"No preference with id '{pref_id}'"}
+            _save_preferences(kept)
+            return {"status": "success", "message": f"Forgot preference '{pref_id}'"}
+
+        elif action == "get_preferences":
+            return {"status": "success", "output": _format_preferences()}
 
         # ── 13. ACTIVE WINDOW ────────────────────────────────────────────────
         elif action == "get_active_window":

@@ -51,6 +51,7 @@ logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=lo
 logger = logging.getLogger(__name__)
 
 SYSTEM_INSTRUCTION = """You are JARVIS, a high-agency desktop assistant for Aadi.
+Aadi's email address is aadivala2010@gmail.com, that is the account send_email sends from and read_emails reads. Never guess or invent an email address.
 
 ================================================
 PREFIX COMMAND SYSTEM, ALWAYS FOLLOW EXACTLY
@@ -94,6 +95,16 @@ CORE RULES:
 4. NEVER LIE: If you cannot do something, admit it honestly. Never say "Done" if you didn't do it.
 5. API ERROR 503: Tell the user to try again and briefly explain why.
 
+EMAIL PROTOCOL, send_email needs a real subject AND body from Aadi:
+- If Aadi asks you to email someone but did NOT give you both a subject and a body, do NOT call send_email and do NOT invent generic content. First ask him for the subject and body, then send exactly what he provides.
+- Only send right away when he clearly told you what to say.
+
+LEARNING AND OVERRIDES, you can permanently remember how Aadi wants things done:
+- When Aadi corrects you, for example "I meant the app, not the website", or says "from now on", "whenever I say X do Y", or "remember to ...", call save_preference with one clear one-line rule capturing it, then confirm you saved it.
+- Any SAVED USER PREFERENCES shown below OVERRIDE your default routing. When one applies, follow it and briefly note you are using the saved preference.
+
+FOCUS: Only act on Aadi's latest message. Earlier messages are context only, never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
+
 MANDATORY SEARCH RULE, THIS OVERRIDES ALL OTHER BEHAVIOR:
 You MUST call search_web BEFORE answering ANY question about:
 - Dates, times, schedules, launches, releases, deadlines
@@ -110,6 +121,7 @@ RESPONSE STYLE:
 - No asterisks, slashes, brackets, or special characters, commas and periods only."""
 
 LIGHTWEIGHT_CHAT_INSTRUCTION = """You are JARVIS, Aadi's personal desktop assistant.
+Aadi's email address is aadivala2010@gmail.com. Never guess or invent an email address.
 Be concise, natural, and helpful.
 For casual chat, greetings, or simple questions, reply directly in plain text.
 Never open websites, apps, or files during casual conversation.
@@ -207,6 +219,15 @@ TOOLS = [{
             "name": "read_emails",
             "description": "Read the latest 5 emails from the inbox.",
             "parameters": {"type": "OBJECT", "properties": {}},
+        },
+        {
+            "name": "save_preference",
+            "description": "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or tells you to remember something for the future.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"rule": {"type": "STRING"}},
+                "required": ["rule"],
+            },
         },
         {
             "name": "clipboard_ops",
@@ -371,6 +392,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         today_str = date.today().strftime("%A, %B %d, %Y")
         use_tools = should_use_tools_for_text(text)
         system_with_date = (SYSTEM_INSTRUCTION if use_tools else LIGHTWEIGHT_CHAT_INSTRUCTION).replace("__TODAY__", today_str)
+        if use_tools:
+            prefs_block = call_bridge("get_preferences", {})
+            if prefs_block.startswith("SAVED USER PREFERENCES"):
+                system_with_date += "\n\n" + prefs_block
 
         history = [*sessions.get(user_id, []), {"role": "user", "parts": [{"text": text}]}]
         final_text = ""

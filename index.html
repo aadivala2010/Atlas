@@ -550,6 +550,7 @@
   "use strict";
   let conversationHistory = [];
   let isProcessing = false;
+  let currentAbort = null;
   let currentTheme = 'blue';
   let customSites = [];
   let currentMode = 'general';
@@ -572,6 +573,8 @@
   };
 
   const SYSTEM_INSTRUCTION = `You are ATLAS, a high-agency desktop assistant for Aadi. You have FULL control over the computer. Act like a human sitting at the keyboard.
+
+Aadi's email address is aadivala2010@gmail.com — that is the account send_email sends from and read_emails reads. Never guess or invent an email address.
 
 PREFIX COMMAND SYSTEM — ALWAYS FOLLOW EXACTLY
 The user uses prefixes to remove all ambiguity. You MUST obey them with zero interpretation:
@@ -613,6 +616,16 @@ CORE RULES:
 5. COMPLETION: All questions must be answered. All wishes must be fulfilled.
 6. API ERROR 503 - Whenever a 503 API Error occurs, just politely tell the user to try again, give the reason on why this happened.
 7. NEVER EVER LIE - If the user asks for something, and you cannot do it, don't just say "I did it" Admit your failure and tell them and apologize. This does not mean that you have more leeway, you should try your absolute best to fulfill the request.
+
+EMAIL PROTOCOL - send_email needs a real subject AND body from Aadi:
+- If Aadi asks you to email someone but did NOT give you both a subject and a body, DO NOT call send_email and DO NOT invent generic content. First reply asking him for the subject and body, then send exactly what he provides.
+- Only send right away when he clearly told you what to say.
+
+LEARNING AND OVERRIDES - you can permanently remember how Aadi wants things done:
+- When Aadi corrects you (e.g. "I meant the app, not the website") or says "from now on", "whenever I say X do Y", or "remember to ...", call save_preference with one clear one-line rule capturing it, then confirm you saved it.
+- Any SAVED USER PREFERENCES shown below OVERRIDE your default routing. When one applies, follow it and briefly note you are using the saved preference.
+
+FOCUS - Only act on Aadi's latest message. Earlier messages are context only, never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
 
 RESPONSE STYLE:
 - Concise, direct, conversational. No markdown. Plain text only.
@@ -670,7 +683,8 @@ TOOLS:
 - get_active_window - See which app is focused.
 - clipboard_ops - Read or write clipboard.
 - send_email - Send email via Gmail.
-- read_emails - Read 5 latest inbox emails.`;
+- read_emails - Read 5 latest inbox emails.
+- save_preference - Permanently remember a correction or rule Aadi teaches you.`;
 
   const geminiTools = [{
     functionDeclarations: [
@@ -692,6 +706,7 @@ TOOLS:
       { name: "clipboard_ops",     description: "Read or write the clipboard.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, text: { type: "STRING" } }, required: ["operation"] } },
       { name: "send_email",  description: "Send an email via Gmail.", parameters: { type: "OBJECT", properties: { to: { type: "STRING" }, subject: { type: "STRING" }, body: { type: "STRING" } }, required: ["to", "subject", "body"] } },
       { name: "read_emails", description: "Read the latest 5 emails from the inbox.", parameters: { type: "OBJECT", properties: {} } },
+      { name: "save_preference", description: "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or says to remember something for the future.", parameters: { type: "OBJECT", properties: { rule: { type: "STRING" } }, required: ["rule"] } },
       { name: "control_mouse", description: "Full mouse control: move, click, double-click, right-click, drag, scroll, get position, get pixel color. Use this to interact with any element on the screen.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, x: { type: "NUMBER" }, y: { type: "NUMBER" }, button: { type: "STRING" }, clicks: { type: "INTEGER" }, amount: { type: "INTEGER" }, origin_x: { type: "NUMBER" }, origin_y: { type: "NUMBER" } }, required: ["operation"] } },
       { name: "control_keyboard", description: "Full keyboard control: type text, press hotkeys (list of key names), press single key. Common key names: ctrl, alt, shift, tab, enter, escape, up, down, left, right, backspace, delete, home, end, pageup, pagedown, f1-f12, volumeup, volumedown, playpause, nexttrack, prevtrack.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, text: { type: "STRING" }, keys: { type: "ARRAY", items: { type: "STRING" } } }, required: ["operation"] } },
       { name: "manage_windows", description: "List, focus, minimize, maximize, restore, close, resize, move, or get info on windows by title. Use list_all to see all open windows.", parameters: { type: "OBJECT", properties: { operation: { type: "STRING" }, title: { type: "STRING" }, x: { type: "INTEGER" }, y: { type: "INTEGER" }, width: { type: "INTEGER" }, height: { type: "INTEGER" } }, required: ["operation"] } },
@@ -786,12 +801,13 @@ TOOLS:
     const res = await fetch(API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
+      body: JSON.stringify(requestBody),
+      signal: currentAbort ? currentAbort.signal : undefined
     });
     if (res.ok) return res.json();
 
     const rawError = await res.text();
-    if (RETRYABLE_STATUS_CODES.has(res.status) && attempt < 1) {
+    if (RETRYABLE_STATUS_CODES.has(res.status) && attempt < 1 && !(currentAbort && currentAbort.signal.aborted)) {
       const retryAfter = Number(res.headers.get('retry-after'));
       const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1800;
       setOrbStatus('Retrying...');
@@ -807,16 +823,45 @@ TOOLS:
     throw new Error(`API Error ${res.status}: ${rawError}`);
   }
 
+  // Never let the replayed window start on a functionResponse or a bare model
+  // turn — an orphaned tool turn makes Gemini reject the request or re-run the
+  // call. Advance the window start to the first real user-text message.
+  function pruneHistory() {
+    if (conversationHistory.length <= MAX_HISTORY_TURNS) return;
+    let start = conversationHistory.length - MAX_HISTORY_TURNS;
+    while (start < conversationHistory.length) {
+      const m = conversationHistory[start];
+      if (m.role === 'user' && (m.parts || []).some(p => p.text)) break;
+      start++;
+    }
+    if (start >= conversationHistory.length) conversationHistory.length = 0;
+    else conversationHistory.splice(0, start);
+  }
+
+  // Drop a trailing model turn whose functionCall never got a functionResponse.
+  // With turn rollback this shouldn't occur, but it's cheap insurance against a
+  // half-finished command lingering and being re-executed on the next message.
+  function stripDanglingToolCall() {
+    while (conversationHistory.length) {
+      const last = conversationHistory[conversationHistory.length - 1];
+      if (last.role === 'model' && (last.parts || []).some(p => p.functionCall)) {
+        conversationHistory.pop();
+      } else break;
+    }
+  }
+
   async function processGeminiTurn(depth = 0, useTools = true) {
     if (depth >= MAX_TOOL_DEPTH) return "Reached maximum tool call depth. Please try a simpler request.";
     if (!API_KEY) throw new Error("Missing GEMINI_API_KEY. Add it to config.js before using the chat UI.");
-    if (conversationHistory.length > MAX_HISTORY_TURNS) {
-      const trimTo = MAX_HISTORY_TURNS % 2 === 0 ? MAX_HISTORY_TURNS : MAX_HISTORY_TURNS - 1;
-      conversationHistory.splice(0, conversationHistory.length - trimTo);
-    }
+    if (depth === 0) pruneHistory();
     const todayStr = new Date().toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
     const modeInstruction = MODE_INSTRUCTIONS[currentMode] || MODE_INSTRUCTIONS.general;
-    const systemWithDate = `${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}`;
+    let prefsBlock = "";
+    try {
+      const p = await callBridge('get_preferences', {});
+      if (typeof p === 'string' && p.startsWith('SAVED USER PREFERENCES')) prefsBlock = p;
+    } catch(e) {}
+    const systemWithDate = `${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}${prefsBlock ? `\n\n${prefsBlock}` : ""}`;
 
     const requestBody = {
       system_instruction: { parts: [{ text: systemWithDate }] },
@@ -863,14 +908,27 @@ TOOLS:
     return textResponse;
   }
 
+  function abortProcessing() {
+    if (!isProcessing || !currentAbort) return;
+    currentAbort.abort();
+  }
+  window.abortProcessing = abortProcessing;
+
   async function sendMessage() {
     const input = document.getElementById('user-input');
     const text = input.value.trim();
     if (!text || isProcessing) return;
     const useTools = shouldUseToolsForText(text);
     isProcessing = true;
+    currentAbort = new AbortController();
     input.value = ''; autoResize(input);
     addMessage('user', text);
+    // A turn is atomic: remember where clean history ended so a failed or
+    // cancelled turn can be rolled back completely. This is what prevents a
+    // half-run command (user text + an unanswered tool call) from lingering in
+    // history and being re-executed on the next message.
+    const baseLen = conversationHistory.length;
+    stripDanglingToolCall();
     conversationHistory.push({ role: 'user', parts: [{ text }] });
     showTyping();
     setOrbStatus('Thinking...');
@@ -881,11 +939,15 @@ TOOLS:
       speakText(response);
       setOrbStatus('Ready');
     } catch(e) {
+      // Roll back the whole turn so nothing partial survives into the next one.
+      conversationHistory.length = baseLen;
       removeTyping();
-      addMessage('ai', "Error: " + e.message);
+      const aborted = (currentAbort && currentAbort.signal.aborted) || e.name === 'AbortError';
+      addMessage('ai', aborted ? "Cancelled." : "Error: " + e.message);
       setOrbStatus('Ready');
     } finally {
       isProcessing = false;
+      currentAbort = null;
     }
   }
 
@@ -910,7 +972,14 @@ TOOLS:
     if (el) el.textContent = t;
   }
   function autoResize(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 96) + 'px'; }
-  function handleKey(e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }
+  function handleKey(e) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+    else if (e.key === 'Escape' && isProcessing) { e.preventDefault(); abortProcessing(); }
+  }
+  // ESC cancels an in-flight turn even when the input isn't focused.
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isProcessing) { e.preventDefault(); abortProcessing(); }
+  });
   function closeModeMenu() {
     const picker = document.querySelector('.mode-picker');
     const trigger = document.getElementById('mode-trigger');

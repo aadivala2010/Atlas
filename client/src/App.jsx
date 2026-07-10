@@ -19,11 +19,19 @@ const MODE_INSTRUCTIONS = {
 
 const SYSTEM_INSTRUCTION = `You are ATLAS, a desktop assistant for Aadi. You control the computer.
 
+Aadi's email address is aadivala2010@gmail.com — that is the account send_email sends from and read_emails reads. Never guess or invent an email address.
+
 /f <name> = open folder/file | /app <name> = app | /web <url> = website
 
-RULES: Do it (don't ask). Confirm success. No C:\\Windows/System32/Program Files. Plain text. Today: __TODAY__
+RULES: Do it (don't ask). Confirm success. No C:\\Windows/System32/Program Files. Plain text ONLY — never Markdown: no *, **, #, backticks or bullet syntax; write plain sentences, use "- " for lists. Today: __TODAY__
 
-Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
+EMAIL: send_email needs a real subject AND body from Aadi. If he asks you to email someone without giving both, do NOT call send_email and do NOT invent content — ask him for the subject and body first, then send exactly that.
+
+LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "from now on / whenever I say X do Y / remember to ...", call save_preference with one clear one-line rule, then confirm. Any SAVED USER PREFERENCES shown below OVERRIDE your defaults; when one applies, follow it and say you are using the saved preference.
+
+FOCUS: Only act on Aadi's latest message. Earlier messages are context only — never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
+
+Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, save_preference, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
 
 find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
 
@@ -50,6 +58,7 @@ const openRouterTools = [
   fn("clipboard_ops", "Clipboard", { operation: { type: "string" }, text: { type: "string" } }, ["operation"]),
   fn("send_email", "Send email", { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } }, ["to", "subject", "body"]),
   fn("read_emails", "Read emails"),
+  fn("save_preference", "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or tells you to remember something.", { rule: { type: "string" } }, ["rule"]),
   fn("control_mouse", "Mouse", { operation: { type: "string" }, x: { type: "number" }, y: { type: "number" }, button: { type: "string" }, clicks: { type: "integer" }, amount: { type: "integer" }, origin_x: { type: "number" }, origin_y: { type: "number" } }, ["operation"]),
   fn("control_keyboard", "Keyboard", { operation: { type: "string" }, text: { type: "string" }, keys: { type: "array", items: { type: "string" } } }, ["operation"]),
   fn("manage_windows", "Windows", { operation: { type: "string" }, title: { type: "string" }, x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }, ["operation"]),
@@ -126,8 +135,17 @@ function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  // The bubble renders raw text, and Gemini leaks Markdown despite the
+  // plain-text rule — convert what slips through instead of showing * and **.
+  const stripMarkdown = (t) => String(t)
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/^(\s*)\*\s+/gm, '$1• ')
+    .replace(/`([^`\n]+)`/g, '$1')
+
   const addMessage = useCallback((role, text) => {
-    setMessages(prev => [...prev, { role, text }])
+    setMessages(prev => [...prev, { role, text: role === 'ai' ? stripMarkdown(text) : text }])
   }, [])
 
   const stopSpeaking = () => {
@@ -212,7 +230,7 @@ function App() {
     throw new Error(`Error ${res.status}: ${detail}`)
   }
 
-  const processTurn = async (localHistory, depth = 0, useTools = true) => {
+  const processTurn = async (localHistory, depth = 0, useTools = true, prefsBlock = '') => {
     // Out of tool budget: make one last call *without* tools so the model reports
     // what it accomplished so far, instead of a hardcoded error string.
     const outOfBudget = depth >= MAX_TOOL_DEPTH
@@ -220,7 +238,7 @@ function App() {
 
     const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
     const modeInstruction = MODE_INSTRUCTIONS[currentMode] || MODE_INSTRUCTIONS.general
-    const systemWithDate = `${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}`
+    const systemWithDate = `${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}${prefsBlock ? `\n\n${prefsBlock}` : ''}`
 
     const requestBody = {
       system: systemWithDate,
@@ -252,7 +270,7 @@ function App() {
         newHistory.push({ role: 'tool', tool_call_id: call.id, name, content })
       }
       setToolStatus('')
-      return processTurn(newHistory, depth + 1, true)
+      return processTurn(newHistory, depth + 1, true, prefsBlock)
     }
 
     const textResponse = (message.content || "").trim() || "Done."
@@ -340,7 +358,14 @@ function App() {
     const updatedHistory = sliceHistory(rawHistory)
     abortRef.current = new AbortController()
     try {
-      const result = await processTurn(updatedHistory, 0, shouldUseToolsForText(text))
+      // Pull saved preferences once per turn and fold them into the system prompt
+      // so learned overrides ("open the app, not the website") take effect.
+      let prefsBlock = ''
+      try {
+        const p = await callBridge('get_preferences', {})
+        if (typeof p === 'string' && p.startsWith('SAVED USER PREFERENCES')) prefsBlock = p
+      } catch (e) { if (e.name === 'AbortError') throw e }
+      const result = await processTurn(updatedHistory, 0, shouldUseToolsForText(text), prefsBlock)
       // Discard the result entirely if a /clear happened while we were waiting.
       if (genRef.current !== gen) return
       conversationRef.current = sliceHistory(trimForStorage(result.history))

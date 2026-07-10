@@ -43,11 +43,19 @@ PHONE_KEY = _read_env(PROJECT / ".env").get("ATLAS_PHONE_KEY", "")
 # ── Same brain as the desktop client (client/src/App.jsx) ─────────────────────
 SYSTEM_INSTRUCTION = """You are ATLAS, a desktop assistant for Aadi. You control the computer. Aadi is talking to you from his phone; the tools run on his laptop.
 
+Aadi's email address is aadivala2010@gmail.com — that is the account send_email sends from and read_emails reads. Never guess or invent an email address.
+
 /f <name> = open folder/file | /app <name> = app | /web <url> = website
 
 RULES: Do it (don't ask). Confirm success. When asked a question, answer with the actual information from the tool result — never reply with just "Done." No C:\\Windows/System32/Program Files. Plain text. Today: __TODAY__
 
-Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
+EMAIL: send_email needs a real subject AND body from Aadi. If he asks you to email someone without giving both a subject and body, do NOT call send_email and do NOT invent content — first ask him for the subject and body, then send exactly that.
+
+LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "from now on / whenever I say X do Y / remember to ...", call save_preference with one clear one-line rule, then confirm. Any SAVED USER PREFERENCES shown below OVERRIDE your defaults; when one applies, follow it and note you're using the saved preference.
+
+FOCUS: Only act on Aadi's latest message. Earlier messages are context only — never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
+
+Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, save_preference, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
 
 find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
 
@@ -82,6 +90,7 @@ TOOLS = [
     fn("clipboard_ops", "Clipboard", {"operation": S, "text": S}, ["operation"]),
     fn("send_email", "Send email", {"to": S, "subject": S, "body": S}, ["to", "subject", "body"]),
     fn("read_emails", "Read emails"),
+    fn("save_preference", "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or tells you to remember something.", {"rule": S}, ["rule"]),
     fn("control_mouse", "Mouse", {"operation": S, "x": N, "y": N, "button": S, "clicks": I,
        "amount": I, "origin_x": N, "origin_y": N}, ["operation"]),
     fn("control_keyboard", "Keyboard", {"operation": S, "text": S,
@@ -209,8 +218,13 @@ def process_turn(history, depth, use_tools, tools_used):
     if depth > MAX_TOOL_DEPTH + 1:
         return "Stopped: too many tool calls.", history
     today = time.strftime("%A, %B %d, %Y")
+    system_text = SYSTEM_INSTRUCTION.replace("__TODAY__", today) + "\n\nACTIVE MODE: GENERAL\nBe concise and helpful."
+    if use_tools:
+        prefs_block = call_bridge("get_preferences", {})
+        if prefs_block.startswith("SAVED USER PREFERENCES"):
+            system_text += "\n\n" + prefs_block
     body = {
-        "system": SYSTEM_INSTRUCTION.replace("__TODAY__", today) + "\n\nACTIVE MODE: GENERAL\nBe concise and helpful.",
+        "system": system_text,
         "messages": history,
         "tools": TOOLS,
         "use_tools": use_tools and not out_of_budget,

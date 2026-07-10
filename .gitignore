@@ -5,3 +5,5 @@ config.js
 __pycache__/
 *.pyc
 .venv/
+atlas_notes.json
+atlas_preferences.json
