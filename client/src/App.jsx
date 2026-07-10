@@ -33,8 +33,6 @@ FOCUS: Only act on Aadi's latest message. Earlier messages are context only — 
 
 LINKS: To open a link you MUST actually call open_web with that exact URL — never say you opened a link without calling open_web. Use judgment on HOW MANY to open: by default open just the single most relevant link; open a few (3 at most) only when Aadi clearly wants to compare or browse options ("show me some", "a few articles"); if he only wants the information or the answer, open none. Never open a tab for every result — that is tab spam. Always list the URLs as plain text in your reply so Aadi has the rest either way.
 
-Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, save_preference, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
-
 find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
 
 system_control controls: screenshot, volume_up, volume_down, volume_mute, volume_set (value 0-100), brightness_set (value 0-100), lock, sleep, shutdown, restart, cancel_shutdown, empty_recycle_bin`
@@ -98,9 +96,12 @@ function App() {
   const handleSendRef = useRef(null)   // always points at the latest handleSend closure, for the mic pipeline effect below
   const pendingCodingRef = useRef(false) // true while waiting for the project name after /coding
   const MAX_TOOL_DEPTH = 8
-  const MAX_HISTORY_TURNS = 20
-  const TOOL_RESULT_STORE_CAP = 1500
-  const TOOL_RESULT_SEND_CAP = 6000
+  // Token budget: history + tool blobs are resent on EVERY call (and every
+  // tool-loop iteration), so these caps are the main cost dial. FOCUS rule
+  // means old turns are context only — 8 turns is plenty.
+  const MAX_HISTORY_TURNS = 8
+  const TOOL_RESULT_STORE_CAP = 800
+  const TOOL_RESULT_SEND_CAP = 4000
   const abortRef = useRef(null)
   const escTimerRef = useRef(null)
 

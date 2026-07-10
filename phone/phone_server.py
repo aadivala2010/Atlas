@@ -55,8 +55,6 @@ LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "f
 
 FOCUS: Only act on Aadi's latest message. Earlier messages are context only — never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
 
-Tools: create_folder, open_folder, search_files, read_file, edit_file, manage_file, move_rename, delete_file, list_directory, open_app, open_web, control_mouse, control_keyboard, manage_windows, manage_processes, system_info, media_control, notification, ocr_screen, browser_control, search_web, scrape_url, run_shell, system_control, clipboard_ops, send_email, read_emails, save_preference, get_active_window, archive_ops, organize_folder, print_file, notes_ops, reminder_ops, find_duplicates
-
 find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
 
 system_control controls: screenshot, volume_up, volume_down, volume_mute, volume_set (value 0-100), brightness_set (value 0-100), lock, sleep, shutdown, restart, cancel_shutdown, empty_recycle_bin"""
@@ -116,9 +114,11 @@ TOOLS = [
 ]
 
 MAX_TOOL_DEPTH = 8
-MAX_HISTORY_MSGS = 40
-TOOL_RESULT_STORE_CAP = 1500
-TOOL_RESULT_SEND_CAP = 6000
+# Token budget: history + tool blobs are resent on EVERY call, so these caps
+# are the main cost dial. Old turns are context only (FOCUS rule).
+MAX_HISTORY_MSGS = 16
+TOOL_RESULT_STORE_CAP = 800
+TOOL_RESULT_SEND_CAP = 4000
 
 _history = []          # OpenAI-style messages for the LLM (single user)
 _display = []          # what the phone UI renders: {role: user|ai, text}

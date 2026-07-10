@@ -445,8 +445,10 @@ async def execute_action(req: CommandRequest):
         elif action == "search_web":
             query = data.get("query", "")
             try:
+                # 5 results, not 8 — every result is ~70 tokens resent to the
+                # LLM on each remaining tool-loop iteration.
                 with DDGS() as ddgs:
-                    results = list(ddgs.text(query, max_results=8))
+                    results = list(ddgs.text(query, max_results=5))
                     if results:
                         output = []
                         for r in results:
@@ -1047,11 +1049,13 @@ async def execute_action(req: CommandRequest):
                     lines = (line.strip() for line in text.splitlines())
                     chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
                     text = ' '.join(chunk for chunk in chunks if chunk)
-                    return {"status": "success", "output": text[:8000]}
+                    # 4000 not 8000: matches the clients' live-turn send cap, and
+                    # telegram has no client-side cap so this is its only guard.
+                    return {"status": "success", "output": text[:4000]}
                 else:
                     text = re.sub(r'<[^>]+>', ' ', resp.text)
                     text = re.sub(r'\s+', ' ', text)
-                    return {"status": "success", "output": text[:8000]}
+                    return {"status": "success", "output": text[:4000]}
             except Exception as e:
                 return {"status": "error", "message": f"Failed to scrape URL: {str(e)}"}
 

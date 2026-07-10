@@ -436,7 +436,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     }],
                 })
 
-        MAX_HIST = 30
+        # 16 msgs (~8 turns): history is resent on every call, so this is the
+        # main token-cost dial. Old turns are context only (FOCUS rule).
+        MAX_HIST = 16
         if len(history) > MAX_HIST:
             history = history[-MAX_HIST:]
             # Never let the window start on a functionResponse/model turn — an
@@ -455,8 +457,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 fr = part.get("functionResponse")
                 if fr:
                     content = fr.get("response", {}).get("content")
-                    if isinstance(content, str) and len(content) > 1500:
-                        fr["response"]["content"] = content[:1500] + "... [truncated]"
+                    if isinstance(content, str) and len(content) > 800:
+                        fr["response"]["content"] = content[:800] + "... [truncated]"
         sessions[user_id] = history
 
         reply = clean_text(final_text) or "Done."
