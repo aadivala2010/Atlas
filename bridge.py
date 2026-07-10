@@ -5,6 +5,8 @@ Full PC Control, Better File/Folder Finding
 
 import os, subprocess, smtplib, imaplib, email, shutil, re, base64, json, time, webbrowser, ctypes, ctypes.wintypes
 import asyncio, threading, zipfile, uuid, hashlib
+import importlib.util
+from concurrent.futures import ThreadPoolExecutor
 import requests
 from pathlib import Path
 from email.mime.text import MIMEText
@@ -189,6 +191,203 @@ _GEMINI_MODELS = [
     # like a pinned version name (the 2.5 models 404'd after retirement).
     "gemini-flash-lite-latest",
 ]
+
+# ── UI Automation: text-only "eyes" and "hands" for computer use ──────────────
+# All pywinauto/UIA work runs on ONE dedicated worker thread:
+# - pywinauto's first import takes seconds; deferring it to the executor
+#   initializer keeps bridge boot fast and never blocks the event loop.
+# - A single worker serializes UIA access (concurrent tree walks misbehave)
+#   and keeps all COM objects on the thread that created them.
+_uia_executor = None
+_uia_desktop = None
+
+_UIA_MAX_ELEMENTS = 60      # controls listed per inspect_ui call (token budget)
+_UIA_MAX_CHARS = 2500
+_UIA_TIME_BUDGET = 4.0      # seconds per tree walk before returning partial
+_UIA_SKIP_UNNAMED = {"Pane", "Group", "Custom", "GroupBox", "Header"}
+
+def _uia_init():
+    global _uia_desktop
+    from pywinauto import Desktop
+    _uia_desktop = Desktop(backend="uia")
+
+def _run_uia(fn, *args):
+    global _uia_executor
+    if importlib.util.find_spec("pywinauto") is None:
+        async def _err():
+            return {"status": "error", "message": "pywinauto not installed. Run: pip install pywinauto"}
+        return _err()
+    if _uia_executor is None:
+        _uia_executor = ThreadPoolExecutor(max_workers=1, initializer=_uia_init)
+    return asyncio.get_running_loop().run_in_executor(_uia_executor, fn, *args)
+
+def _uia_find_window(title):
+    """Resolve one top-level UIA window: exact > ci exact > ci substring.
+    Empty title = active window. Returns (wrapper, error_message)."""
+    t = (title or "").strip()
+    if not t and HAS_GW:
+        try:
+            aw = gw.getActiveWindow()
+            if aw:
+                t = aw.title
+        except Exception:
+            pass
+    if not t:
+        return None, "No window title given and no active window."
+    wins = [w for w in _uia_desktop.windows() if (w.window_text() or "").strip()]
+    matches = [w for w in wins if w.window_text() == t] \
+        or [w for w in wins if w.window_text().lower() == t.lower()] \
+        or [w for w in wins if t.lower() in w.window_text().lower()]
+    if not matches:
+        return None, f"No window with title containing '{t}'. Use manage_windows list_all to see open windows."
+    titles = sorted({w.window_text() for w in matches})
+    if len(titles) > 1:
+        return None, f"Multiple windows match '{t}': " + "; ".join(f"'{x}'" for x in titles[:6]) + ". Give a more specific title."
+    return matches[0], None
+
+def _uia_walk(wnd):
+    """BFS the control tree with node/time caps so huge trees (browsers,
+    Electron apps) can't hang the worker."""
+    deadline = time.time() + _UIA_TIME_BUDGET
+    queue = list(wnd.children())
+    visited = 0
+    while queue and visited < 500 and time.time() < deadline:
+        el = queue.pop(0)
+        visited += 1
+        try:
+            queue.extend(el.children())
+        except Exception:
+            pass
+        yield el
+
+def _inspect_ui_sync(title, name_filter):
+    wnd, err = _uia_find_window(title)
+    if err:
+        return {"status": "error", "message": err}
+    r = wnd.rectangle()
+    lines = [f'WINDOW "{wnd.window_text()}" ({r.left},{r.top} {r.width()}x{r.height()})']
+    flt = (name_filter or "").strip().lower()
+    shown, total_chars, truncated = 0, len(lines[0]), False
+    for el in _uia_walk(wnd):
+        try:
+            if not el.is_visible():
+                continue
+            name = (el.window_text() or "").strip().replace("\n", " ")
+            ct = el.element_info.control_type or "Control"
+        except Exception:
+            continue
+        if not name and ct in _UIA_SKIP_UNNAMED:
+            continue
+        if flt and flt not in name.lower():
+            continue
+        try:
+            p = el.rectangle().mid_point()
+        except Exception:
+            continue
+        flags = ""
+        try:
+            if not el.is_enabled():
+                flags += " [disabled]"
+            if el.has_keyboard_focus():
+                flags += " [focused]"
+        except Exception:
+            pass
+        line = f'{ct} "{name[:60]}" ({p.x},{p.y}){flags}'
+        lines.append(line)
+        shown += 1
+        total_chars += len(line) + 1
+        if shown >= _UIA_MAX_ELEMENTS or total_chars > _UIA_MAX_CHARS:
+            truncated = True
+            break
+    out = "\n".join(lines)
+    if truncated:
+        out += "\n... (more controls not shown - pass filter to narrow)"
+    return {"status": "success", "output": out}
+
+def _click_element_sync(name, title, control_type, index):
+    target = (name or "").strip()
+    if not target:
+        return {"status": "error", "message": "No element name given."}
+    wnd, err = _uia_find_window(title)
+    if err:
+        return {"status": "error", "message": err}
+    try:
+        wnd.set_focus()
+        time.sleep(0.2)
+    except Exception:
+        pass
+    tl = target.lower()
+    exact, partial = [], []
+    for el in _uia_walk(wnd):
+        try:
+            if not el.is_visible() or not el.is_enabled():
+                continue
+            nm = (el.window_text() or "").strip()
+            ct = el.element_info.control_type or "Control"
+        except Exception:
+            continue
+        if control_type and ct.lower() != control_type.lower():
+            continue
+        if nm.lower() == tl:
+            exact.append((el, nm, ct))
+        elif tl in nm.lower():
+            partial.append((el, nm, ct))
+    pool = exact or partial
+    if not pool:
+        return {"status": "error", "message": f"No control named '{target}' in '{wnd.window_text()}'. Call inspect_ui to see what is actually there."}
+    if len(pool) > 1 and index is None:
+        listing = "; ".join(f"[{i}] {m[2]} '{m[1]}'" for i, m in enumerate(pool[:8]))
+        return {"status": "error", "message": f"{len(pool)} controls match '{target}': {listing}. Re-call with index (0-based) or control_type."}
+    if index is not None and not (0 <= index < len(pool)):
+        return {"status": "error", "message": f"index {index} out of range - only {len(pool)} matches."}
+    el, nm, ct = pool[index or 0]
+    p = el.rectangle().mid_point()
+    el.click_input()
+    return {"status": "success", "message": f"Clicked {ct} '{nm}' at ({p.x},{p.y}) in window '{wnd.window_text()}'"}
+
+def _resolve_window(title):
+    """Find one pygetwindow window: exact > ci exact > ci substring.
+    Returns (window, None) or (None, error_message)."""
+    wins = [w for w in gw.getAllWindows() if (w.title or "").strip()]
+    t = title.strip()
+    matches = [w for w in wins if w.title == t] \
+        or [w for w in wins if w.title.lower() == t.lower()] \
+        or [w for w in wins if t.lower() in w.title.lower()]
+    if not matches:
+        return None, f"No window with title containing '{title}'. Use manage_windows list_all to see open windows."
+    titles = sorted({w.title for w in matches})
+    if len(titles) > 1:
+        return None, f"Multiple windows match '{title}': " + "; ".join(f"'{x}'" for x in titles[:6]) + ". Give a more specific title."
+    return matches[0], None
+
+def _confirm_new_window(app_name, before_titles, result):
+    """After open_app claims success, poll ~5s for a window that wasn't there
+    before and report the truth - a launch command going through is NOT the
+    same as the app actually being open."""
+    name = (app_name or "").strip().lower()
+    deadline = time.time() + 5.0
+    first_fresh = None
+    while time.time() < deadline:
+        try:
+            now = [t for t in gw.getAllTitles() if t.strip()]
+        except Exception:
+            return result
+        # A window whose title matches the app name is the real signal; any
+        # other "fresh" title (e.g. an unrelated window retitling itself) is
+        # only a last-resort guess reported at timeout.
+        named = next((t for t in now if name and name in t.lower()), None)
+        if named:
+            result["message"] = (result.get("message") or "") + f" Window open: '{named}'."
+            return result
+        fresh = [t for t in now if t not in before_titles]
+        if fresh and first_fresh is None:
+            first_fresh = fresh[0]
+        time.sleep(0.25)
+    if first_fresh:
+        result["message"] = (result.get("message") or "") + f" A new window appeared: '{first_fresh}' (title does not match the app name - verify it is the right one)."
+    else:
+        result["message"] = (result.get("message") or "") + " WARNING: launch was issued but no window appeared within 5s - do not tell Aadi it is open until manage_windows list_all shows it."
+    return result
 
 # Persistent Playwright browser state
 _pw_instance = None
@@ -428,6 +627,22 @@ async def proxy_llm(req: LLMRequest):
 
 @app.post("/api/execute")
 async def execute_action(req: CommandRequest):
+    # open_app has ~10 success returns scattered through its branch, all of
+    # which fire the moment a launch command is ISSUED. Snapshot window titles
+    # here and confirm afterwards whether a window actually appeared, so the
+    # model can't honestly-but-wrongly report "opened" for a failed launch.
+    if req.action == "open_app" and HAS_GW:
+        try:
+            before = {t for t in gw.getAllTitles() if t.strip()}
+        except Exception:
+            before = None
+        result = await _dispatch_action(req)
+        if before is not None and isinstance(result, dict) and result.get("status") == "success":
+            result = await asyncio.to_thread(_confirm_new_window, req.data.get("app", ""), before, result)
+        return result
+    return await _dispatch_action(req)
+
+async def _dispatch_action(req: CommandRequest):
     action = req.action
     data = req.data
 
@@ -1269,7 +1484,17 @@ async def execute_action(req: CommandRequest):
         elif action == "get_active_window":
             if HAS_GW:
                 win = gw.getActiveWindow()
-                return {"status": "success", "output": f"Active: {win.title}" if win else "None"}
+                if not win:
+                    return {"status": "success", "output": "None"}
+                info = f"Active: {win.title} ({win.left},{win.top} {win.width}x{win.height})"
+                try:
+                    pid = ctypes.wintypes.DWORD()
+                    _user32.GetWindowThreadProcessId(win._hWnd, ctypes.byref(pid))
+                    if HAS_PSUTIL and pid.value:
+                        info += f" [{psutil.Process(pid.value).name()}]"
+                except Exception:
+                    pass
+                return {"status": "success", "output": info}
             return {"status": "error", "message": "pygetwindow not installed"}
 
         # ── 14. MOVE/RENAME FILE ─────────────────────────────────────────────
@@ -1421,21 +1646,38 @@ async def execute_action(req: CommandRequest):
             # of characters get swallowed before the window is ready to receive them.
             win_title = (data.get("window") or "").strip()
             if win_title and HAS_GW:
-                matches = gw.getWindowsWithTitle(win_title)
-                if matches:
-                    w = matches[0]
+                w, err = _resolve_window(win_title)
+                if err:
+                    return {"status": "error", "message": err + " Nothing was typed."}
+                try:
+                    if w.isMinimized:
+                        w.restore()
+                    w.activate()
+                except Exception:
                     try:
-                        if w.isMinimized:
-                            w.restore()
-                        w.activate()
+                        pyautogui.click(w.left + w.width // 2, w.top + 5)
                     except Exception:
-                        try:
-                            pyautogui.click(w.left + w.width // 2, w.top + 5)
-                        except Exception:
-                            pass
-                    time.sleep(0.5)
-                else:
-                    return {"status": "error", "message": f"No window titled '{win_title}' to type into. Open or focus it first."}
+                        pass
+                # VERIFY focus actually landed before touching the keyboard —
+                # typing into the wrong window is worse than failing loudly.
+                deadline = time.time() + 1.5
+                focused = False
+                while time.time() < deadline:
+                    try:
+                        aw = gw.getActiveWindow()
+                        if aw and win_title.lower() in aw.title.lower():
+                            focused = True
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(0.1)
+                if not focused:
+                    try:
+                        aw = gw.getActiveWindow()
+                        active_desc = f"'{aw.title}'" if aw else "unknown"
+                    except Exception:
+                        active_desc = "unknown"
+                    return {"status": "error", "message": f"Could not focus '{w.title}' - the active window is {active_desc}. Nothing was typed. Try manage_windows focus first, then retry."}
             if op == "type":
                 time.sleep(0.3)  # settle: keeps the leading characters from being dropped
                 pyautogui.write(text, interval=0.02)
@@ -1472,16 +1714,27 @@ async def execute_action(req: CommandRequest):
                 return {"status": "success", "output": "\n".join(lines[:40]) or "No windows found"}
             if not title:
                 return {"status": "error", "message": "Window title required"}
-            matches = gw.getWindowsWithTitle(title)
-            if not matches:
-                return {"status": "error", "message": f"No window found with title containing '{title}'"}
-            win = matches[0]
+            win, err = _resolve_window(title)
+            if err:
+                return {"status": "error", "message": err}
             if op == "focus":
                 try:
+                    if win.isMinimized:
+                        win.restore()
                     win.activate()
                 except Exception:
                     pyautogui.click(win.left + win.width//2, win.top + 5)
-                return {"status": "success", "message": f"Focused window: {title}"}
+                # Report the truth: did focus actually land?
+                deadline = time.time() + 1.5
+                while time.time() < deadline:
+                    try:
+                        aw = gw.getActiveWindow()
+                        if aw and aw.title == win.title:
+                            return {"status": "success", "message": f"Focused window: {win.title}"}
+                    except Exception:
+                        pass
+                    time.sleep(0.1)
+                return {"status": "error", "message": f"Tried to focus '{win.title}' but it did not become the active window."}
             elif op == "minimize":
                 win.minimize()
                 return {"status": "success", "message": f"Minimized: {title}"}
@@ -1788,11 +2041,45 @@ async def execute_action(req: CommandRequest):
             else:
                 screenshot = pyautogui.screenshot(region=(x, y, w, h))
             try:
-                text = pytesseract.image_to_string(screenshot)
-                clean = ' '.join(text.strip().split())
-                return {"status": "success", "output": clean[:4000] if clean else "No text detected"}
+                # image_to_data (not image_to_string) so every line comes back
+                # WITH screen coordinates the model can click - text alone is
+                # useless for acting on what was read.
+                x_off = x if (w != -1 and h != -1) else 0
+                y_off = y if (w != -1 and h != -1) else 0
+                d = pytesseract.image_to_data(screenshot, output_type=pytesseract.Output.DICT)
+                rows = {}
+                for i in range(len(d["text"])):
+                    word = d["text"][i].strip()
+                    if not word or int(d["conf"][i]) < 60:
+                        continue
+                    cx = d["left"][i] + d["width"][i] // 2 + x_off
+                    cy = d["top"][i] + d["height"][i] // 2 + y_off
+                    key = (d["block_num"][i], d["par_num"][i], d["line_num"][i])
+                    rows.setdefault(key, []).append((word, cx, cy))
+                out_lines = []
+                for key in sorted(rows):
+                    words = rows[key]
+                    line_text = " ".join(t for t, _, _ in words)
+                    cx = sum(px for _, px, _ in words) // len(words)
+                    cy = sum(py for _, _, py in words) // len(words)
+                    out_lines.append(f"{line_text} ({cx},{cy})")
+                clean = "\n".join(out_lines)
+                return {"status": "success", "output": clean[:3000] if clean else "No text detected"}
             except Exception as e:
+                if "tesseract" in str(e).lower():
+                    return {"status": "error", "message": "Tesseract OCR binary is not installed on this PC. For app windows use inspect_ui instead - it reads controls without OCR."}
                 return {"status": "error", "message": f"OCR failed: {str(e)}"}
+
+        # ── 25b. UI AUTOMATION (text-only eyes + reliable clicking) ──────────
+        elif action == "inspect_ui":
+            return await _run_uia(_inspect_ui_sync, data.get("window", ""), data.get("filter", ""))
+
+        elif action == "click_element":
+            return await _run_uia(
+                _click_element_sync,
+                data.get("name", ""), data.get("window", ""),
+                data.get("control_type", ""), data.get("index"),
+            )
 
         # ── 26. WALLPAPER MODE ───────────────────────────────────────────────
         elif action == "set_wallpaper_mode":

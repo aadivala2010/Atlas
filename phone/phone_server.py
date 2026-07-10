@@ -55,6 +55,8 @@ LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "f
 
 FOCUS: Only act on Aadi's latest message. Earlier messages are context only — never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
 
+COMPUTER USE: You cannot see the screen. Your eyes are inspect_ui (a window's buttons/fields with names and coordinates) and ocr_screen (raw screen text with coordinates). To work an app: open/focus it, inspect_ui, then click_element by name (preferred over control_mouse coordinates) or control_keyboard (always pass window when typing into an app). VERIFY: after any click/type/open, do one cheap check (inspect_ui, get_active_window, read the state you changed) proving it worked BEFORE telling Aadi it worked. Never claim unverified success; if something failed, say exactly what actually happened. MULTI-STEP: one step at a time, verify each step, finish the whole task before replying.
+
 find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
 
 system_control controls: screenshot, volume_up, volume_down, volume_mute, volume_set (value 0-100), brightness_set (value 0-100), lock, sleep, shutdown, restart, cancel_shutdown, empty_recycle_bin"""
@@ -89,17 +91,21 @@ TOOLS = [
     fn("send_email", "Send email", {"to": S, "subject": S, "body": S}, ["to", "subject", "body"]),
     fn("read_emails", "Read emails"),
     fn("save_preference", "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or tells you to remember something.", {"rule": S}, ["rule"]),
-    fn("control_mouse", "Mouse", {"operation": S, "x": N, "y": N, "button": S, "clicks": I,
+    fn("inspect_ui", "Your eyes: list a window's buttons/fields/controls with names and click coordinates. Inspect BEFORE clicking and re-inspect to verify results.",
+       {"window": S, "filter": S}),
+    fn("click_element", "Click a control by its name from inspect_ui (always prefer this over control_mouse coordinates)",
+       {"name": S, "window": S, "control_type": S, "index": I}, ["name"]),
+    fn("control_mouse", "Raw mouse at x/y - last resort, prefer click_element", {"operation": S, "x": N, "y": N, "button": S, "clicks": I,
        "amount": I, "origin_x": N, "origin_y": N}, ["operation"]),
-    fn("control_keyboard", "Keyboard", {"operation": S, "text": S,
-       "keys": {"type": "array", "items": S}}, ["operation"]),
+    fn("control_keyboard", "Keyboard. ALWAYS pass window (title) when typing into an app - it focuses and verifies before typing", {"operation": S, "text": S,
+       "keys": {"type": "array", "items": S}, "window": S}, ["operation"]),
     fn("manage_windows", "Windows", {"operation": S, "title": S, "x": I, "y": I,
        "width": I, "height": I}, ["operation"]),
     fn("manage_processes", "Processes", {"operation": S, "name": S, "pid": I}, ["operation"]),
     fn("system_info", "System info", {"type": S}),
     fn("media_control", "Media", {"command": S}, ["command"]),
     fn("notification", "Notify", {"title": S, "message": S, "duration": I}, ["title", "message"]),
-    fn("ocr_screen", "OCR", {"x": I, "y": I, "width": I, "height": I}),
+    fn("ocr_screen", "Read raw screen text WITH click coordinates (fallback eyes when inspect_ui shows nothing useful)", {"x": I, "y": I, "width": I, "height": I}),
     fn("browser_control", "Browser", {"operation": S, "url": S, "selector": S, "text": S,
        "script": S, "direction": S, "amount": I}, ["operation"]),
     fn("archive_ops", "Zip/unzip files", {"operation": S, "source": S, "destination": S}, ["operation", "source"]),
@@ -113,7 +119,7 @@ TOOLS = [
        {"path": S, "delete": {"type": "boolean"}, "min_size": I}),
 ]
 
-MAX_TOOL_DEPTH = 8
+MAX_TOOL_DEPTH = 12  # room for see-act-VERIFY cycles (~5 verified steps)
 # Token budget: history + tool blobs are resent on EVERY call, so these caps
 # are the main cost dial. Old turns are context only (FOCUS rule).
 MAX_HISTORY_MSGS = 16

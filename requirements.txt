@@ -20,3 +20,5 @@ pycaw
 comtypes
 edge-tts
 faster-whisper
+pywinauto
+pytesseract

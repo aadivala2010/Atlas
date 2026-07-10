@@ -31,6 +31,8 @@ LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "f
 
 FOCUS: Only act on Aadi's latest message. Earlier messages are context only — never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
 
+COMPUTER USE: You cannot see the screen. Your eyes are inspect_ui (a window's buttons/fields with names and coordinates) and ocr_screen (raw screen text with coordinates). To work an app: open/focus it, inspect_ui, then click_element by name (preferred over control_mouse coordinates) or control_keyboard (always pass window when typing into an app). VERIFY: after any click/type/open, do one cheap check (inspect_ui, get_active_window, read the state you changed) proving it worked BEFORE telling Aadi it worked. Never claim unverified success; if something failed, say exactly what actually happened. MULTI-STEP: one step at a time, verify each step, finish the whole task before replying.
+
 LINKS: To open a link you MUST actually call open_web with that exact URL — never say you opened a link without calling open_web. Use judgment on HOW MANY to open: by default open just the single most relevant link; open a few (3 at most) only when Aadi clearly wants to compare or browse options ("show me some", "a few articles"); if he only wants the information or the answer, open none. Never open a tab for every result — that is tab spam. Always list the URLs as plain text in your reply so Aadi has the rest either way.
 
 find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
@@ -59,14 +61,16 @@ const openRouterTools = [
   fn("send_email", "Send email", { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } }, ["to", "subject", "body"]),
   fn("read_emails", "Read emails"),
   fn("save_preference", "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or tells you to remember something.", { rule: { type: "string" } }, ["rule"]),
-  fn("control_mouse", "Mouse", { operation: { type: "string" }, x: { type: "number" }, y: { type: "number" }, button: { type: "string" }, clicks: { type: "integer" }, amount: { type: "integer" }, origin_x: { type: "number" }, origin_y: { type: "number" } }, ["operation"]),
-  fn("control_keyboard", "Keyboard", { operation: { type: "string" }, text: { type: "string" }, keys: { type: "array", items: { type: "string" } } }, ["operation"]),
+  fn("inspect_ui", "Your eyes: list a window's buttons/fields/controls with names and click coordinates. Inspect BEFORE clicking and re-inspect to verify results.", { window: { type: "string" }, filter: { type: "string" } }),
+  fn("click_element", "Click a control by its name from inspect_ui (always prefer this over control_mouse coordinates)", { name: { type: "string" }, window: { type: "string" }, control_type: { type: "string" }, index: { type: "integer" } }, ["name"]),
+  fn("control_mouse", "Raw mouse at x/y - last resort, prefer click_element", { operation: { type: "string" }, x: { type: "number" }, y: { type: "number" }, button: { type: "string" }, clicks: { type: "integer" }, amount: { type: "integer" }, origin_x: { type: "number" }, origin_y: { type: "number" } }, ["operation"]),
+  fn("control_keyboard", "Keyboard. ALWAYS pass window (title) when typing into an app - it focuses and verifies before typing", { operation: { type: "string" }, text: { type: "string" }, keys: { type: "array", items: { type: "string" } }, window: { type: "string" } }, ["operation"]),
   fn("manage_windows", "Windows", { operation: { type: "string" }, title: { type: "string" }, x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }, ["operation"]),
   fn("manage_processes", "Processes", { operation: { type: "string" }, name: { type: "string" }, pid: { type: "integer" } }, ["operation"]),
   fn("system_info", "System info", { type: { type: "string" } }),
   fn("media_control", "Media", { command: { type: "string" } }, ["command"]),
   fn("notification", "Notify", { title: { type: "string" }, message: { type: "string" }, duration: { type: "integer" } }, ["title", "message"]),
-  fn("ocr_screen", "OCR", { x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }),
+  fn("ocr_screen", "Read raw screen text WITH click coordinates (fallback eyes when inspect_ui shows nothing useful)", { x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }),
   fn("browser_control", "Browser", { operation: { type: "string" }, url: { type: "string" }, selector: { type: "string" }, text: { type: "string" }, script: { type: "string" }, direction: { type: "string" }, amount: { type: "integer" } }, ["operation"]),
   fn("archive_ops", "Zip/unzip files", { operation: { type: "string" }, source: { type: "string" }, destination: { type: "string" } }, ["operation", "source"]),
   fn("organize_folder", "Sort a folder's files into Images/Documents/Videos/etc subfolders", { path: { type: "string" } }),
@@ -95,7 +99,7 @@ function App() {
   const audioRef = useRef(null)
   const handleSendRef = useRef(null)   // always points at the latest handleSend closure, for the mic pipeline effect below
   const pendingCodingRef = useRef(false) // true while waiting for the project name after /coding
-  const MAX_TOOL_DEPTH = 8
+  const MAX_TOOL_DEPTH = 12  // room for see-act-VERIFY cycles (~5 verified steps)
   // Token budget: history + tool blobs are resent on EVERY call (and every
   // tool-loop iteration), so these caps are the main cost dial. FOCUS rule
   // means old turns are context only — 8 turns is plenty.
