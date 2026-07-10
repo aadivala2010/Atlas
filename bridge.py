@@ -1409,7 +1409,29 @@ async def execute_action(req: CommandRequest):
             op = data.get("operation", "").lower()
             text = data.get("text", "")
             keys = data.get("keys", [])
+            # If a target window is named, bring it to the front first so keystrokes
+            # land there instead of whatever happens to hold focus (e.g. Atlas's own
+            # chat box). Then let focus settle — without this pause the first couple
+            # of characters get swallowed before the window is ready to receive them.
+            win_title = (data.get("window") or "").strip()
+            if win_title and HAS_GW:
+                matches = gw.getWindowsWithTitle(win_title)
+                if matches:
+                    w = matches[0]
+                    try:
+                        if w.isMinimized:
+                            w.restore()
+                        w.activate()
+                    except Exception:
+                        try:
+                            pyautogui.click(w.left + w.width // 2, w.top + 5)
+                        except Exception:
+                            pass
+                    time.sleep(0.5)
+                else:
+                    return {"status": "error", "message": f"No window titled '{win_title}' to type into. Open or focus it first."}
             if op == "type":
+                time.sleep(0.3)  # settle: keeps the leading characters from being dropped
                 pyautogui.write(text, interval=0.02)
                 return {"status": "success", "message": f"Typed text ({len(text)} chars)"}
             elif op == "hotkey":
