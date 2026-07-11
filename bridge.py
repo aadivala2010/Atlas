@@ -656,6 +656,12 @@ async def _dispatch_action(req: CommandRequest):
                 listing += f"\n... and {len(files) - 300} more entries"
             return {"status": "success", "output": "Contents:\n" + listing}
 
+        # ── 1b. DOWNLOAD CLIP (/editing) ─────────────────────────────────────
+        elif action == "download_clip":
+            import editing
+            # yt-dlp download blocks for seconds — keep the event loop free.
+            return await asyncio.to_thread(editing.download_clip, data.get("query", ""))
+
         # ── 2. SEARCH WEB ────────────────────────────────────────────────────
         elif action == "search_web":
             query = data.get("query", "")

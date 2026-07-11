@@ -251,12 +251,13 @@ TOOLS = [{
 
 sessions: dict[int, list[dict]] = {}
 pending_coding: set[int] = set()   # users asked "which project?" after a bare _coding
+pending_editing: set[int] = set()  # users asked "what video?" after a bare _editing
 message_count = 0
 
 
-def call_bridge(action: str, data: dict) -> str:
+def call_bridge(action: str, data: dict, timeout: int = 30) -> str:
     try:
-        resp = requests.post(BRIDGE_URL, json={"action": action, "data": data}, timeout=30)
+        resp = requests.post(BRIDGE_URL, json={"action": action, "data": data}, timeout=timeout)
         result = resp.json()
         return result.get("output") or result.get("message") or "Done."
     except requests.exceptions.ConnectionError:
@@ -357,11 +358,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(call_bridge("open_coding_session", {"project": reply}))
         return
 
+    # A bare _editing asked "what video?" — the next plain message is what to
+    # download (a _command instead cancels the question and runs normally).
+    if user_id in pending_editing and not text.strip().startswith("_"):
+        pending_editing.discard(user_id)
+        reply = text.strip()
+        if re.fullmatch(r"(nevermind|never ?mind|nvm|cancel|no|nope|nah|stop|forget it|nothing)[.! ]*", reply, re.IGNORECASE):
+            await update.message.reply_text("Okay, no download.")
+            return
+        await update.message.reply_text("On it — searching and downloading, give me a moment...")
+        # Downloads can run well past the default 30s; allow up to 5 minutes.
+        await update.message.reply_text(call_bridge("download_clip", {"query": reply}, timeout=300))
+        return
+
     # Underscore commands — Telegram reserves /commands for its own bot menu
     # (the TEXT & ~COMMAND filter never even delivers them), so _ is the
     # remote-command prefix. Handled directly, no LLM round trip.
     if text.strip().startswith("_"):
         pending_coding.discard(user_id)
+        pending_editing.discard(user_id)
         parts = text.strip()[1:].split(None, 1)
         cmd = (parts[0] if parts else "").lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
@@ -371,6 +386,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_text("Which project do you want to code in?")
                 return
             await update.message.reply_text(call_bridge("open_coding_session", {"project": arg}))
+            return
+        if cmd == "editing":
+            if not arg:
+                pending_editing.add(user_id)
+                await update.message.reply_text("What video do you want to download?")
+                return
+            await update.message.reply_text("On it — searching and downloading, give me a moment...")
+            await update.message.reply_text(call_bridge("download_clip", {"query": arg}, timeout=300))
             return
         if cmd == "clear":
             sessions.pop(user_id, None)
@@ -385,7 +408,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(call_bridge(action, {key: arg}))
             return
         await update.message.reply_text(
-            f"Unknown command _{cmd}. Available: _coding <project>, _f <file/folder>, _app <name>, _web <site>, _clear"
+            f"Unknown command _{cmd}. Available: _coding <project>, _editing <video>, _f <file/folder>, _app <name>, _web <site>, _clear"
         )
         return
 

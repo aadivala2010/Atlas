@@ -22,3 +22,5 @@ edge-tts
 faster-whisper
 pywinauto
 pytesseract
+yt-dlp
+imageio-ffmpeg
