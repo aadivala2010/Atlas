@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import Grainient from './components/Grainient/Grainient'
 import { SplineScene } from './components/ui/splite'
 import { PERSONALITY } from './personality'
+import atlasLogo from './assets/atlas-logo.png'
 import './App.css'
 
 // 127.0.0.1, not localhost: localhost resolves to ::1 first on this machine and
@@ -81,6 +82,95 @@ const openRouterTools = [
   fn("find_duplicates", "Find (and optionally delete) duplicate files by content hash", { path: { type: "string" }, delete: { type: "boolean" }, min_size: { type: "integer" } }),
 ]
 
+// Inline Lucide-style icons (single stroke, currentColor) — sized via CSS. No
+// emoji as icons, one consistent icon family, per the design guidelines.
+const Svg = (p) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{p.children}</svg>
+)
+const ICONS = {
+  sun: <Svg><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></Svg>,
+  moon: <Svg><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></Svg>,
+  volume: <Svg><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" /></Svg>,
+  volumeOff: <Svg><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><line x1="23" y1="9" x2="17" y2="15" /><line x1="17" y1="9" x2="23" y2="15" /></Svg>,
+  camera: <Svg><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></Svg>,
+  cloud: <Svg><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" /></Svg>,
+  mail: <Svg><rect x="2" y="4" width="20" height="16" rx="2" /><path d="m22 7-10 5L2 7" /></Svg>,
+  folder: <Svg><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z" /></Svg>,
+  flag: <Svg><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><line x1="4" y1="22" x2="4" y2="15" /></Svg>,
+  list: <Svg><line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" /><line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" /></Svg>,
+  trash: <Svg><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></Svg>,
+  rocket: <Svg><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" /><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" /><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0" /><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" /></Svg>,
+  lock: <Svg><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></Svg>,
+  window: <Svg><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M2 8.5h20M6 6.2h.01M9 6.2h.01" /></Svg>,
+}
+
+// Empty-state quick actions — a pool the UI cycles a rotating window of 4 from,
+// so the same four don't show every time. Disappear once the conversation starts.
+const SUGGESTION_POOL = [
+  { icon: 'camera', label: 'Take a screenshot', prompt: 'Take a screenshot' },
+  { icon: 'cloud', label: 'Weather in Lancaster', prompt: "What's the weather in Lancaster, PA right now?" },
+  { icon: 'mail', label: 'Read my emails', prompt: 'Read my latest emails' },
+  { icon: 'folder', label: 'Open Downloads', prompt: 'Open my Downloads folder' },
+  { icon: 'flag', label: 'Latest F1 news', prompt: "What's the latest Formula 1 news?" },
+  { icon: 'rocket', label: 'Next rocket launch', prompt: "When's the next rocket launch?" },
+  { icon: 'list', label: 'Show my to-do list', prompt: 'Show my to-do list' },
+  { icon: 'volume', label: 'Set volume to 30%', prompt: 'Set the volume to 30%' },
+  { icon: 'sun', label: 'Set brightness 50%', prompt: 'Set brightness to 50%' },
+  { icon: 'window', label: "What's open?", prompt: 'What windows are open right now?' },
+  { icon: 'trash', label: 'Empty recycle bin', prompt: 'Empty the recycle bin' },
+  { icon: 'lock', label: 'Lock my PC', prompt: 'Lock my computer' },
+]
+
+// Fisher-Yates — a fresh order per app launch so even the groupings vary.
+const shuffled = (arr) => {
+  const a = [...arr]
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[a[i], a[j]] = [a[j], a[i]]
+  }
+  return a
+}
+
+// Weather icons — multi-tone (sun amber, cloud slate, moon pale) so the widget
+// reads at a glance. Small deliberate set: sun / moon / partly-sun / cloud+moon
+// / cloud; everything wetter falls back to the cloud with the word in the status.
+const WX = {
+  sunny: (<svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4.3" /><path d="M12 1.8v2.4M12 19.8v2.4M4 4l1.7 1.7M18.3 18.3l1.7 1.7M1.8 12h2.4M19.8 12h2.4M4 20l1.7-1.7M18.3 5.7 20 4" /></svg>),
+  partlySunny: (<svg viewBox="0 0 24 24" fill="none" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><g stroke="#fbbf24"><circle cx="8" cy="7.5" r="2.9" /><path d="M8 1.9v1.5M2.4 7.5H.9M4 3.5 3 2.4M12.1 3.5 13 2.4M2.6 12.9 1.6 14" /></g><path stroke="#a3b4c9" d="M18 20H9.2a4.1 4.1 0 1 1 .9-8.1A5 5 0 0 1 20 13.4 3.3 3.3 0 0 1 18 20Z" /></svg>),
+  cloudy: (<svg viewBox="0 0 24 24" fill="none" stroke="#a3b4c9" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M17.5 19H7A5 5 0 1 1 8.1 9.1 6 6 0 0 1 19.7 11 4 4 0 0 1 17.5 19Z" /></svg>),
+  moon: (<svg viewBox="0 0 24 24" fill="none" stroke="#cbd5f5" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20.5 13.4A8.2 8.2 0 1 1 10.6 3.5a6.4 6.4 0 0 0 9.9 9.9Z" /></svg>),
+  cloudMoon: (<svg viewBox="0 0 24 24" fill="none" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path stroke="#cbd5f5" d="M15.5 3.3a4.6 4.6 0 1 0 5.2 5.2 3.6 3.6 0 0 1-5.2-5.2Z" /><path stroke="#a3b4c9" d="M18 20H9.2a4.1 4.1 0 1 1 .9-8.1A5 5 0 0 1 20 13.4 3.3 3.3 0 0 1 18 20Z" /></svg>),
+  rain: (<svg viewBox="0 0 24 24" fill="none" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path stroke="#a3b4c9" d="M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973" /><path stroke="#6aa8ff" d="M8 19v2M12 19.5v2M16 19v2" /></svg>),
+  heavyRain: (<svg viewBox="0 0 24 24" fill="none" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path stroke="#a3b4c9" d="M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973" /><path stroke="#6aa8ff" d="M8 18.5l-1 3M12 18.5l-1 3M16 18.5l-1 3M10.2 20l-.7 2M13.8 20l-.7 2" /></svg>),
+  thunder: (<svg viewBox="0 0 24 24" fill="none" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path stroke="#a3b4c9" d="M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973" /><path stroke="#fbbf24" d="M13 16.5l-3 4.2h3.2L11 24" /></svg>),
+  thunderRain: (<svg viewBox="0 0 24 24" fill="none" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path stroke="#a3b4c9" d="M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973" /><path stroke="#fbbf24" d="M12.7 17l-2.2 3.2h2.8L11.4 23.5" /><path stroke="#6aa8ff" d="M8 18.6v2.2M16.5 18.6v2.2" /></svg>),
+  snow: (<svg viewBox="0 0 24 24" fill="none" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path stroke="#a3b4c9" d="M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973" /><path stroke="#cfe3ff" strokeWidth="2.2" d="M8.5 19h.01M12 19h.01M15.5 19h.01M10.2 21.5h.01M13.8 21.5h.01" /></svg>),
+}
+
+// Lancaster, PA. Open-Meteo — free, no key, CORS-open, returns °F + WMO code + is_day.
+const WEATHER_URL = 'https://api.open-meteo.com/v1/forecast?latitude=40.0379&longitude=-76.3055&current=temperature_2m,weather_code,is_day&temperature_unit=fahrenheit&timezone=America%2FNew_York'
+
+const mapWeather = (code, isDay) => {
+  const day = isDay === 1 || isDay === true
+  let icon, label
+  if (code <= 1) { icon = day ? 'sunny' : 'moon'; label = 'Clear' }
+  else if (code === 2) { icon = day ? 'partlySunny' : 'cloudMoon'; label = 'Partly cloudy' }
+  else if (code === 3) { icon = 'cloudy'; label = 'Overcast' }
+  else if (code === 45 || code === 48) { icon = 'cloudy'; label = 'Fog' }
+  else if (code >= 51 && code <= 57) { icon = 'rain'; label = 'Drizzle' }        // drizzle / freezing drizzle
+  else if (code === 61 || code === 66) { icon = 'rain'; label = 'Light rain' }
+  else if (code === 63) { icon = 'rain'; label = 'Rain' }
+  else if (code === 65 || code === 67) { icon = 'heavyRain'; label = 'Heavy rain' }
+  else if (code === 80 || code === 81) { icon = 'rain'; label = 'Rain showers' }
+  else if (code === 82) { icon = 'heavyRain'; label = 'Heavy showers' }
+  else if (code >= 71 && code <= 77) { icon = 'snow'; label = 'Snow' }
+  else if (code === 85 || code === 86) { icon = 'snow'; label = 'Snow showers' }
+  else if (code === 95) { icon = 'thunder'; label = 'Thunderstorm' }
+  else if (code === 96 || code === 99) { icon = 'thunderRain'; label = 'Thunderstorm' }
+  else { icon = 'cloudy'; label = 'Cloudy' }
+  return { icon, label }
+}
+
 function App() {
   const [messages, setMessages] = useState([
     { role: 'ai', text: 'Your personal agent is operational. How can I help?' }
@@ -90,15 +180,15 @@ function App() {
   const [toolStatus, setToolStatus] = useState('')
   const [currentMode, setCurrentMode] = useState('general')
   const [theme, setTheme] = useState('dark')
-  const [voiceEnabled, setVoiceEnabled] = useState(false)
-  const [vtsEnabled, setVtsEnabled] = useState(false) // wake-word ("hey atlas") mic listening; off by default, same as TTS
-  const [micListening, setMicListening] = useState(false)
+  const [voiceEnabled, setVoiceEnabled] = useState(false) // TTS output only — Atlas can speak replies; there is no voice INPUT
+  const [weather, setWeather] = useState(null) // { tempF, icon, label } | { error:true } | null (loading)
+  const [suggPool] = useState(() => shuffled(SUGGESTION_POOL)) // fixed random order for this session
+  const [suggStart, setSuggStart] = useState(0)                // window offset, advances on a timer
   const conversationRef = useRef([])   // single source of truth for AI history (never rendered)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
   const audioRef = useRef(null)
-  const handleSendRef = useRef(null)   // always points at the latest handleSend closure, for the mic pipeline effect below
   const pendingCodingRef = useRef(false) // true while waiting for the project name after /coding
   const MAX_TOOL_DEPTH = 12  // room for see-act-VERIFY cycles (~5 verified steps)
   // Token budget: history + tool blobs are resent on EVERY call (and every
@@ -117,6 +207,33 @@ function App() {
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
+
+  // Weather for the top-right widget. Refreshes every 15 min; failures degrade
+  // to an "unavailable" state rather than throwing.
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      try {
+        const res = await fetch(WEATHER_URL)
+        if (!res.ok) throw new Error('http ' + res.status)
+        const c = (await res.json()).current
+        if (!cancelled) setWeather({ tempF: Math.round(c.temperature_2m), ...mapWeather(c.weather_code, c.is_day) })
+      } catch {
+        if (!cancelled) setWeather({ error: true })
+      }
+    }
+    load()
+    const id = setInterval(load, 15 * 60 * 1000)
+    return () => { cancelled = true; clearInterval(id) }
+  }, [])
+
+  // Rotate the visible 4 suggestion pills while the empty state is showing, so
+  // it isn't always the same four. Only runs when they're actually on screen.
+  useEffect(() => {
+    if (messages.length > 1 || isProcessing) return
+    const id = setInterval(() => setSuggStart(s => (s + 4) % SUGGESTION_POOL.length), 6500)
+    return () => clearInterval(id)
+  }, [messages.length, isProcessing])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -337,16 +454,6 @@ function App() {
       return
     }
 
-    if (text === '/onvts') {
-      setVtsEnabled(true)
-      return
-    }
-
-    if (text === '/mutevts') {
-      setVtsEnabled(false)
-      return
-    }
-
     if (text === '/coding') {
       addMessage('user', text)
       addMessage('ai', 'Which project do you want to code in?')
@@ -404,186 +511,18 @@ function App() {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() }
   }
 
+  // Header toggles — expose theme + whether Atlas speaks replies (TTS output).
+  const toggleTheme = () => setTheme(t => (t === 'dark' ? 'light' : 'dark'))
+  const toggleVoice = () => { if (voiceEnabled) stopSpeaking(); setVoiceEnabled(v => !v) }
+
+  const showSuggestions = messages.length <= 1 && !isProcessing
+  const visibleSuggestions = Array.from({ length: 4 }, (_, i) => suggPool[(suggStart + i) % suggPool.length])
+
   const autoResize = (e) => {
     e.target.style.height = 'auto'
     e.target.style.height = Math.min(e.target.scrollHeight, 96) + 'px'
   }
 
-  useEffect(() => { handleSendRef.current = handleSend })
-
-  // Wake-word ("hey atlas") voice input. Off by default — /onvts opens the mic
-  // and starts listening, /mutevts tears it down. While on, a volume-based VAD
-  // decides when speech starts/stops. Every utterance gets recorded and
-  // transcribed once 2s of silence follows it — if it contains "hey atlas"
-  // (or Atlas was mid-reply, i.e. a barge-in interrupt) the text after the wake
-  // phrase is dropped into the input box and sent automatically.
-  useEffect(() => {
-    if (!vtsEnabled) return
-    let stream, audioCtx, analyser, dataArr, recorder
-    let chunks = []
-    let pollTimer, silenceTimer
-    let speaking = false, speechFrames = 0, bargeIn = false, stopped = false
-    let noiseFloor = 0.01, recordingStartedAt = 0
-
-    const NOISE_ALPHA = 0.05         // how fast the floor adapts to ambient noise while quiet
-    const MARGIN = 0.015             // how far above the floor counts as "someone's talking"
-    const SPEECH_FRAMES_TO_START = 2 // ~200ms of loud audio confirms speech onset
-    const POLL_MS = 100
-    const SILENCE_MS = 2000          // 2s of continuous silence ends the utterance
-    const MAX_RECORDING_MS = 12000   // safety valve: force-end if silence is never detected
-
-    const rmsOf = () => {
-      analyser.getByteTimeDomainData(dataArr)
-      let sumSquares = 0
-      for (let i = 0; i < dataArr.length; i++) {
-        const v = (dataArr[i] - 128) / 128
-        sumSquares += v * v
-      }
-      return Math.sqrt(sumSquares / dataArr.length)
-    }
-
-    // Sample ambient noise for ~800ms before engaging speech detection, so a
-    // noisy room (fan, hum) doesn't get misread as continuous speech forever.
-    const calibrate = async () => {
-      const samples = []
-      for (let i = 0; i < 8; i++) {
-        samples.push(rmsOf())
-        await new Promise(r => setTimeout(r, 100))
-      }
-      noiseFloor = samples.reduce((a, b) => a + b, 0) / samples.length
-    }
-
-    const startRecording = () => {
-      chunks = []
-      try {
-        const mimeType = window.MediaRecorder?.isTypeSupported?.('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : ''
-        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
-        recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data) }
-        recorder.onerror = (e) => console.error('[voice] MediaRecorder error:', e.error?.message || e)
-        recorder.start()
-      } catch (e) {
-        console.error('[voice] failed to start recording:', e.message)
-        recorder = null
-      }
-    }
-
-    const finishRecording = () => new Promise((resolve) => {
-      if (!recorder) { resolve(null); return }
-      const rec = recorder
-      recorder = null
-      rec.onstop = () => resolve(new Blob(chunks, { type: 'audio/webm' }))
-      rec.stop()
-    })
-
-    const onSpeechStart = () => {
-      if (audioRef.current && !audioRef.current.paused) {
-        stopSpeaking()
-        bargeIn = true
-      }
-      startRecording()
-    }
-
-    const onSpeechEnd = async () => {
-      const wasBargeIn = bargeIn
-      bargeIn = false
-      // Keep showing "Listening..." through transcription instead of snapping back
-      // to the idle placeholder — that revert-then-repopulate is what read as a
-      // stall. It only clears once we know whether there's anything to send.
-      const blob = await finishRecording()
-      if (!blob || blob.size < 3000 || stopped) { setMicListening(false); console.log('[voice] clip too short, discarded', blob?.size); return }
-      let text = ''
-      try {
-        const res = await fetch(`${BRIDGE_BASE}/api/stt`, { method: 'POST', body: blob })
-        if (res.ok) text = ((await res.json()).text || '').trim()
-        else console.error('[voice] STT HTTP', res.status)
-      } catch (e) { console.error('[voice] STT failed:', e.message) }
-      console.log('[voice] heard:', JSON.stringify(text), wasBargeIn ? '(barge-in)' : '')
-      if (!text || stopped) { setMicListening(false); return }
-      // Match on "atlas" alone, not the full "hey atlas" — whisper drops/garbles
-      // the "hey" often enough on real mic audio that requiring it hurt recall.
-      const wakeIdx = text.toLowerCase().indexOf('atlas')
-      const command = wasBargeIn ? text : (wakeIdx !== -1 ? text.slice(wakeIdx + 'atlas'.length).replace(/^[,.\s]+/, '') : '')
-      if (!command) { setMicListening(false); return }
-      setMicListening(false)
-      setInput(command)
-      // Pass the command in directly rather than relying on handleSend reading
-      // input state — the state update above and this call aren't guaranteed to
-      // be ordered, so handleSend could otherwise read stale (pre-update) input.
-      handleSendRef.current?.(command)
-    }
-
-    let lastLoud = null
-    const poll = () => {
-      if (stopped) return
-      try {
-        const rms = rmsOf()
-        const loud = rms > noiseFloor + MARGIN
-        if (loud !== lastLoud) {
-          console.log('[voice]', loud ? 'speech onset' : 'quiet', 'rms=' + rms.toFixed(4), 'floor=' + noiseFloor.toFixed(4))
-          lastLoud = loud
-        }
-        if (!loud && !speaking) noiseFloor = noiseFloor * (1 - NOISE_ALPHA) + rms * NOISE_ALPHA
-
-        if (loud) {
-          speechFrames++
-          // Only a sustained loud stretch cancels the pending silence timer — a
-          // single-frame noise blip shouldn't reset the 2s countdown to zero.
-          if (speechFrames >= SPEECH_FRAMES_TO_START && silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null }
-          if (!speaking && speechFrames >= SPEECH_FRAMES_TO_START) {
-            speaking = true
-            recordingStartedAt = Date.now()
-            setMicListening(true)
-            onSpeechStart()
-          }
-        } else {
-          speechFrames = 0
-          if (speaking && !silenceTimer) {
-            silenceTimer = setTimeout(() => { speaking = false; silenceTimer = null; onSpeechEnd() }, SILENCE_MS)
-          }
-        }
-
-        // Safety valve: if the noise floor is misjudged and silence never reads as
-        // silence, don't get stuck listening forever — force the utterance through.
-        if (speaking && Date.now() - recordingStartedAt > MAX_RECORDING_MS) {
-          if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null }
-          speaking = false
-          onSpeechEnd()
-        }
-      } catch (e) {
-        console.error('[voice] poll error:', e.message)
-      }
-      pollTimer = setTimeout(poll, POLL_MS)
-    }
-
-    const init = async () => {
-      console.log('[voice] requesting mic access...')
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-      } catch (e) { console.error('[voice] mic permission denied:', e.message); return }
-      console.log('[voice] mic access granted')
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)()
-      if (audioCtx.state === 'suspended') await audioCtx.resume()
-      const source = audioCtx.createMediaStreamSource(stream)
-      analyser = audioCtx.createAnalyser()
-      analyser.fftSize = 1024
-      dataArr = new Uint8Array(analyser.fftSize)
-      source.connect(analyser)
-      await calibrate()
-      console.log('[voice] mic ready, audioCtx state:', audioCtx.state, 'noise floor:', noiseFloor.toFixed(4))
-      poll()
-    }
-    init()
-
-    return () => {
-      stopped = true
-      clearTimeout(pollTimer)
-      clearTimeout(silenceTimer)
-      if (recorder && recorder.state !== 'inactive') recorder.stop()
-      stream?.getTracks().forEach(t => t.stop())
-      audioCtx?.close()
-      setMicListening(false)
-    }
-  }, [vtsEnabled])
 
   return (
     <div className="app-shell">
@@ -602,6 +541,31 @@ function App() {
       </div>
 
       <div className="ui-layer" data-theme={theme}>
+        <header id="app-header">
+          <div className="brand">
+            <img className="brand-mark" src={atlasLogo} alt="Atlas" />
+            <span className="brand-name">ATLAS</span>
+          </div>
+          <div className="header-controls">
+            <button
+              className={`ctl-btn ${voiceEnabled ? 'active' : ''}`}
+              onClick={toggleVoice}
+              title={voiceEnabled ? 'Spoken replies on' : 'Spoken replies off'}
+              aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'}
+              aria-pressed={voiceEnabled}
+            >{voiceEnabled ? ICONS.volume : ICONS.volumeOff}</button>
+            <button
+              className="ctl-btn"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to light' : 'Switch to dark'}
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            >{theme === 'dark' ? ICONS.moon : ICONS.sun}</button>
+          </div>
+          <div className="wx-widget" title={weather && !weather.error ? `${weather.label} in Lancaster, PA` : 'Lancaster, PA weather'}>
+            <div className="wx-icon">{weather && !weather.error ? WX[weather.icon] : WX.cloudy}</div>
+            <div className="wx-temp">{weather && !weather.error ? `${weather.tempF}°F` : '—°'}</div>
+          </div>
+        </header>
         <div id="main">
           {/* Left: Chat */}
           <div id="chat-column">
@@ -612,6 +576,15 @@ function App() {
                   <div className="msg-bubble">{linkify(msg.text)}</div>
                 </div>
               ))}
+              {showSuggestions && (
+                <div className="suggestions">
+                  {visibleSuggestions.map((s) => (
+                    <button key={s.label} className="suggestion-chip" onClick={() => handleSend(s.prompt)}>
+                      {ICONS[s.icon]}<span>{s.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               {isProcessing && (
                 <div className="msg ai">
                   <div className="msg-meta"><span className="msg-who">Atlas</span></div>
@@ -635,7 +608,7 @@ function App() {
                 <textarea
                   id="user-input"
                   rows="1"
-                  placeholder={micListening ? "🎤 Listening..." : "Ask me anything or run a command..."}
+                  placeholder="Ask me anything or run a command..."
                   value={input}
                   onChange={(e) => { setInput(e.target.value); autoResize(e) }}
                   onKeyDown={handleKey}

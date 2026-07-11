@@ -99,9 +99,100 @@ html, body, #root {
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  padding: 24px 0 0;
+  padding: 18px 0 0;
   animation: appFadeIn 0.7s ease both;
 }
+
+/* ─── HEADER (full-width top bar) ─── */
+#app-header {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 16px 26px;
+  animation: appFadeIn 0.7s ease both;
+}
+
+.brand { display: flex; align-items: center; gap: 12px; }
+
+.brand-mark {
+  width: 40px; height: 40px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  box-shadow: 0 2px 16px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.05);
+}
+
+.brand-name {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .32em;
+  color: var(--t1);
+}
+
+/* The two controls are centered on the SCREEN, independent of the logo. */
+.header-controls {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ctl-btn {
+  width: 38px; height: 38px;
+  display: grid; place-items: center;
+  background: rgba(0,0,0,.35);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--t2);
+  cursor: pointer;
+  transition: color .18s, border-color .18s, background .18s, box-shadow .18s, transform .15s var(--e2);
+}
+.ctl-btn svg { width: 18px; height: 18px; }
+.ctl-btn:hover { color: var(--t1); border-color: var(--border-mid); transform: translateY(-1px); }
+.ctl-btn:focus-visible { outline: none; border-color: var(--a-mid); box-shadow: 0 0 0 3px var(--a-soft); }
+.ctl-btn.active {
+  color: var(--a-light);
+  border-color: var(--a-mid);
+  background: rgba(var(--o-mid), .13);
+  box-shadow: 0 0 0 1px var(--a-dim), 0 2px 16px var(--a-dim);
+}
+
+.ui-layer[data-theme="light"] .ctl-btn { background: rgba(255,255,255,.7); border-color: var(--border); }
+.ui-layer[data-theme="light"] .ctl-btn:hover { color: #1f2937; }
+
+/* ─── WEATHER WIDGET (top-right; sized to match the 2-button cluster:
+   height = one button (38px), width = both buttons + gap (86px)) ─── */
+.wx-widget {
+  margin-left: auto;
+  width: 86px;
+  height: 38px;
+  display: grid;
+  grid-template-columns: 30% 70%;
+  align-items: center;
+  padding: 0 7px;
+  background: rgba(0,0,0,.35);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 2px 14px rgba(0,0,0,.4);
+}
+.wx-icon { display: grid; place-items: center; }
+.wx-icon svg { width: 20px; height: 20px; }
+.wx-temp {
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--t1);
+  letter-spacing: .01em;
+  text-align: center;
+}
+.ui-layer[data-theme="light"] .wx-widget { background: rgba(255,255,255,.7); border-color: var(--border); }
 
 #messages {
   flex: 1;
@@ -313,4 +404,55 @@ html, body, #root {
 .robot-stage {
   position: absolute;
   inset: 0;
+}
+
+/* ─── EMPTY-STATE SUGGESTION CHIPS ─── */
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 88%;
+  margin-top: 6px;
+  padding: 2px 5px;
+  align-self: flex-start;
+  animation: msgIn .4s var(--e1) both;
+  animation-delay: .12s;
+}
+
+.suggestion-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--t2);
+  background: rgba(0,0,0,.4);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: color .18s, border-color .18s, background .18s, transform .15s var(--e2);
+  animation: msgIn .35s var(--e1) both;
+}
+.suggestion-chip svg { width: 14px; height: 14px; color: var(--a-light); flex-shrink: 0; }
+.suggestion-chip:hover {
+  color: var(--t1);
+  border-color: var(--a-mid);
+  background: rgba(var(--o-mid), .1);
+  transform: translateY(-1px);
+}
+.suggestion-chip:focus-visible { outline: none; border-color: var(--a-mid); box-shadow: 0 0 0 3px var(--a-soft); }
+
+.ui-layer[data-theme="light"] .suggestion-chip { background: rgba(255,255,255,.65); }
+.ui-layer[data-theme="light"] .suggestion-chip:hover { color: #1f2937; }
+
+/* Honor reduced-motion: keep the UI still for users who ask for it (canvas
+   background is unaffected — this only tames CSS transitions/animations). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }
