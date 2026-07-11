@@ -246,6 +246,15 @@ TOOLS = [{
                 "required": ["operation"],
             },
         },
+        {
+            "name": "download_clip",
+            "description": "Download a YouTube video into the editing clip library. Pass a plain description ('max verstappen 2023 british gp qualifying lap') or a URL; it finds the video, auto-sorts it into Aerospace/Cars/F1/Soccer/other, and saves it under Desktop\\Editing\\Clips. Use this whenever Aadi asks to download, save, or grab a video or clip. Never claim to open Pexels or any other site — this is the only way you download videos.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"query": {"type": "STRING"}},
+                "required": ["query"],
+            },
+        },
     ]
 }]
 
@@ -284,7 +293,7 @@ def should_use_tools_for_text(text: str) -> bool:
 
     return bool(
         re.search(
-            r"(^!f\b|^!app\b|^!web\b|^(open|launch|start|go to)\b|^(search|find|read|write|edit|delete|rename|move|copy|email|mail|clipboard|screenshot|volume|mute)\b|^(what is|who is|when is|tell me about|latest|current|today'?s|news|price|stock|score|weather)\b)",
+            r"(^!f\b|^!app\b|^!web\b|^(open|launch|start|go to)\b|^(search|find|read|write|edit|delete|rename|move|copy|email|mail|clipboard|screenshot|volume|mute|download|grab)\b|^(what is|who is|when is|tell me about|latest|current|today'?s|news|price|stock|score|weather)\b)",
             value,
         )
     )
@@ -455,7 +464,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if not tool_name:
                     continue
                 logger.info(f"  -> Tool: {tool_name}({tool_args})")
-                result = call_bridge(tool_name, tool_args)
+                # download_clip runs yt-dlp and can take well past the default 30s.
+                tool_timeout = 300 if tool_name == "download_clip" else 30
+                result = call_bridge(tool_name, tool_args, timeout=tool_timeout)
                 logger.info(f"  <- Result: {result[:120]}")
                 history.append({
                     "role": "user",
