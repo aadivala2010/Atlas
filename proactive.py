@@ -4,6 +4,8 @@ heartbeat loop, and the morning briefing. See personality.py for tone and
 humanize.py for how messages actually get sent.
 """
 import asyncio
+import email as email_lib
+import imaplib
 import json
 import os
 import time
@@ -19,7 +21,7 @@ from humanize import send_human
 load_dotenv()
 
 # ── Config ──────────────────────────────────────────────────────────────────
-HEARTBEAT_MINUTES = 20
+HEARTBEAT_MINUTES = 180
 QUIET_HOURS_START = 22            # 10 PM
 QUIET_HOURS_END = 8               # 8 AM
 ACTIVE_CONVO_WINDOW_MINUTES = 10
@@ -39,6 +41,10 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 CHEAP_MODEL = "gemini-3.1-flash-lite"
 
 BRIDGE_URL = os.getenv("BRIDGE_URL", "http://127.0.0.1:5000/api/execute").strip()
+# Same Gmail app-password account bridge.py's send_email/read_emails already
+# use — no separate Google API/OAuth needed for the "important email" signal.
+EMAIL_ADDRESS = os.getenv("EMAIL_ADDRESS") or os.getenv("ATLAS_EMAIL", "")
+EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD") or os.getenv("ATLAS_PASSWORD", "")
 
 MEMORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "atlas_memory.json")
 
@@ -198,7 +204,7 @@ def extract_facts(recent_messages: list[dict]) -> None:
 
 
 # ── Proactive brain ─────────────────────────────────────────────────────────
-def decide_proactive(mem: dict) -> dict:
+def decide_proactive(mem: dict, sports: str | None = None, important_email: str | None = None) -> dict:
     try:
         now = datetime.now()
         facts_json = json.dumps(mem.get("facts", []), ensure_ascii=False)
@@ -206,21 +212,24 @@ def decide_proactive(mem: dict) -> dict:
         convo_text = _format_messages(_recent_conversation) if _recent_conversation else "(no recent conversation)"
 
         prompt = PERSONALITY + "\n\n" + (
-            "You just woke up on a scheduled self-check — Aadi did NOT message you. Decide whether there is something genuinely useful or friendly to say right now, the way a great human assistant would.\n\n"
+            "You just woke up on a scheduled self-check — Aadi did NOT message you. Decide whether there is something genuinely relevant to say right now, the way a great human assistant would. Most checks should end in silence.\n\n"
             f"Current date and time: {now.isoformat()}\n\n"
             "Facts you remember (each shows times_mentioned — how often you've already brought it up):\n"
             f"{facts_json}\n\n"
+            "Sports/interest check for this tick (Real Madrid, Man United, Al Nassr, Portugal, F1/Verstappen) — only reflects something that actually happened, e.g. a match result:\n"
+            f"{sports or 'nothing notable right now'}\n\n"
+            "Important unread email check for this tick (unread inbox mail — use judgment on what's genuinely important):\n"
+            f"{important_email or 'none'}\n\n"
             "Proactive messages you have ALREADY sent recently — never repeat these or send anything with a similar meaning:\n"
             f"{log_json}\n\n"
             "The last few messages of your most recent conversation, for context:\n"
             f"{convo_text}\n\n"
-            "Rules for deciding:\n"
-            "- Speak only if the message is timely and useful RIGHT NOW: an event/flight is coming up, a deadline is near, or a natural valuable follow-up exists.\n"
+            "Rules for deciding — you may ONLY speak about one of these, nothing else:\n"
+            "1. A fact Aadi actually told you (the facts list above): an event/flight coming up, a deadline near, or a follow-up on something he said he'd do. If an event happened in the last day, asking how it went is great (\"How was the flight?\"). Never bring up an open_loop fact that already has times_mentioned >= 2 — two reminders max, then let it go.\n"
+            "2. A real result in the sports/interest check above — e.g. his team won or lost, or an F1 race happened. If it says nothing notable, that is NOT a reason to speak.\n"
+            "3. A genuinely important unread email above that needs his attention. Routine/promotional mail is not a reason to speak.\n\n"
+            "- No small talk, ever. Never say \"how are you\", \"just checking in\", ask an unprompted casual question to learn about him, or manufacture a reason to say hi. If none of the three categories above has something real, choose SILENT.\n"
             "- Offering to do something is ideal: \"Want me to check the weather in Ahmedabad before your flight tomorrow?\"\n"
-            "- If an event on the facts list happened in the last day, asking how it went is a great message (\"How was the flight?\").\n"
-            "- Never bring up an open_loop fact that already has times_mentioned >= 2. Two reminders max, then let it go unless Aadi brings it up.\n"
-            "- Rarely — at most about once a week, and only if the proactive log shows you haven't done it recently — you may instead ask ONE short casual question to learn something useful about Aadi (like his favorite aircraft or airline). Only if there's a genuine gap.\n"
-            "- If nothing is genuinely worth saying, choose SILENT. Silence is the correct choice most of the time. A generic \"just checking in\" is almost never acceptable.\n"
             "- If you speak: short, casual, ONE idea only, no greeting filler.\n\n"
             "Respond with ONLY valid JSON, no other text, no markdown, no code fences. Either:\n"
             "{\"decision\": \"SILENT\"}\n"
@@ -267,13 +276,6 @@ def _gather_weather():
         return None
 
 
-def _gather_calendar():
-    # No Google API/OAuth credentials exist in this project (email uses plain
-    # SMTP/IMAP with an app password, not the Calendar API) — per the build
-    # rules, skip rather than set up new OAuth.
-    return None
-
-
 def _gather_sports():
     try:
         today_str = date.today().strftime("%A, %B %d, %Y")
@@ -299,6 +301,41 @@ def _gather_sports():
         return None
 
 
+def _gather_important_email():
+    """Unread mail via the same IMAP app-password account bridge.py's
+    send_email/read_emails use (no separate Google API/OAuth). Note: plain IMAP
+    has no equivalent of Gmail's web Promotions/Social tabs — those are just
+    labels Gmail's own UI applies within INBOX, not separate IMAP folders — so
+    this is unread INBOX mail generally, not filtered to "Primary" specifically.
+    Returns None (not an empty string) when there's nothing or it's not
+    configured, so callers can tell "no signal" apart from "checked, nothing"."""
+    if not EMAIL_ADDRESS or not EMAIL_PASSWORD:
+        return None
+    try:
+        mail = imaplib.IMAP4_SSL("imap.gmail.com")
+        mail.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
+        mail.select("INBOX", readonly=True)
+        _, data_list = mail.search(None, "UNSEEN")
+        ids = data_list[0].split()
+        if not ids:
+            mail.logout()
+            return None
+        lines = []
+        for m_id in ids[-5:]:
+            _, msg_data = mail.fetch(m_id, "(RFC822)")
+            for part in msg_data:
+                if isinstance(part, tuple):
+                    msg = email_lib.message_from_bytes(part[1])
+                    lines.append(f"- {msg.get('from', '')}: {msg.get('subject', '(no subject)')}")
+                    break
+        mail.close()
+        mail.logout()
+        return "\n".join(lines) if lines else None
+    except Exception as exc:
+        print(f"[heartbeat] email fetch failed: {exc}")
+        return None
+
+
 def _gather_open_loops(mem: dict):
     loops = [
         f for f in mem.get("facts", [])
@@ -311,20 +348,84 @@ def _gather_open_loops(mem: dict):
 
 def compose_briefing(mem: dict) -> str:
     weather = _gather_weather()
-    calendar = _gather_calendar()
     sports = _gather_sports()
     open_loops = _gather_open_loops(mem)
+    important_email = _gather_important_email()  # unread inbox mail via IMAP
 
     date_string = date.today().strftime("%A, %B %d, %Y")
     prompt = PERSONALITY + "\n\n" + (
         f"Write Aadi's short good-morning briefing for {date_string}. Here is the data:\n\n"
         f"Weather in Lancaster, PA today: {weather or 'unavailable'}\n"
-        f"Calendar today: {calendar or 'nothing on the calendar / not connected'}\n"
+        f"Unread important emails: {important_email or 'none'}\n"
         f"Open loops (things Aadi said he'd do): {open_loops or 'none'}\n"
         f"Sports relevant to Aadi today: {sports or 'nothing today'}\n\n"
-        "Rules: write it like a friend texting a quick morning rundown — warm, short, under 90 words total. Skip any section with no data completely (don't say \"no events today\"). No headers, no bullet symbols. One emoji maximum. Respond with only the message text."
+        "Rules: write it like a friend texting a quick morning rundown — warm, short, under 90 words total. Skip any section with no data completely (don't say \"no events today\"). For emails, just mention who they're from and the gist, never the full text. No headers, no bullet symbols. One emoji maximum. Respond with only the message text."
     )
     return _call_cheap_gemini(prompt, max_tokens=220).strip()
+
+
+# ── Pattern noticing (Feature 3) ─────────────────────────────────────────────
+# Runs at most once per day. Reviews the facts Aadi has told Atlas plus recent
+# chat and past offers, and looks for exactly three things: a deadline/event he
+# mentioned but never set a reminder for, something he's asked about more than
+# once, or a commitment he made ("I'll call them tomorrow") with no follow-up.
+# It OFFERS to help (never acts), never repeats an offer, counts toward the
+# daily cap, and respects quiet hours (it's gated inside the heartbeat). This is
+# NOT small talk — every offer is about something Aadi himself brought up.
+def detect_patterns(mem: dict) -> dict:
+    try:
+        facts = mem.get("facts", [])
+        if not facts and not _recent_conversation:
+            return {"decision": "SILENT"}
+
+        now = datetime.now()
+        facts_json = json.dumps(facts, ensure_ascii=False)
+        # Everything we've offered before, so the model never re-offers the same
+        # thing. We key on the stable pattern_key stored on each past offer.
+        log = mem.get("proactive_log", [])
+        prior_keys = [e.get("pattern_key") for e in log if e.get("pattern_key")]
+        recent_offers = json.dumps(
+            [e.get("message", "") for e in log[-20:]], ensure_ascii=False)
+        convo_text = _format_messages(_recent_conversation) if _recent_conversation else "(no recent conversation)"
+
+        prompt = PERSONALITY + "\n\n" + (
+            "You are doing a once-a-day review of what Aadi has told you, to catch things slipping through the cracks. "
+            "You are NOT making small talk. Only flag one of these THREE kinds of things, and only if it's genuinely actionable:\n"
+            "1. A deadline, appointment, or event Aadi mentioned but likely never set a reminder for.\n"
+            "2. Something Aadi has asked about more than once (a recurring worry or question).\n"
+            "3. A commitment Aadi said he'd do ('I'll call them tomorrow', 'I need to book that') with no sign of follow-up.\n\n"
+            f"Current date and time: {now.isoformat()}\n\n"
+            f"Facts you remember about Aadi:\n{facts_json}\n\n"
+            f"Things you've already offered before — NEVER offer any of these again or anything similar:\n{recent_offers}\n\n"
+            f"Recent conversation for context:\n{convo_text}\n\n"
+            "Rules:\n"
+            "- OFFER to help, never assume. Example: 'hey you mentioned that visa appointment twice but I don't think you set a reminder — want me to set one?'\n"
+            "- Pick the single most useful one. If nothing clearly fits the three categories, choose SILENT. Silence is the right answer most days.\n"
+            "- Never invent a reason to reach out. No greetings, no 'how are you', no generic check-ins.\n"
+            "- Keep it short and casual, one idea only.\n\n"
+            "Respond with ONLY valid JSON, no markdown. Either:\n"
+            "{\"decision\": \"SILENT\"}\n"
+            "or:\n"
+            "{\"decision\": \"OFFER\", \"message\": \"the exact message to send\", \"reason\": \"one short line\", \"pattern_key\": \"a-short-stable-slug-for-this-thing\", \"related_fact_ids\": [\"id1\"]}"
+        )
+
+        raw = _call_cheap_gemini(prompt, max_tokens=300)
+        cleaned = raw.replace("```json", "").replace("```", "").strip()
+        try:
+            parsed = json.loads(cleaned) if cleaned else {"decision": "SILENT"}
+        except json.JSONDecodeError:
+            print(f"[detect_patterns] parse fail: {cleaned[:200]}")
+            return {"decision": "SILENT"}
+
+        if parsed.get("decision") != "OFFER" or not parsed.get("message"):
+            return {"decision": "SILENT"}
+        # Belt-and-suspenders: skip if we've already used this pattern_key.
+        if parsed.get("pattern_key") and parsed["pattern_key"] in prior_keys:
+            return {"decision": "SILENT"}
+        return parsed
+    except Exception as exc:
+        print(f"[detect_patterns] error: {exc}")
+        return {"decision": "SILENT"}
 
 
 # ── Heartbeat loop ───────────────────────────────────────────────────────────
@@ -398,11 +499,34 @@ async def _heartbeat_tick():
         print("[heartbeat] skipped: daily cap reached")
         return
 
-    # 9. No facts, no point waking the brain
+    # 8b. Pattern noticing (Feature 3) — at most once per day. Offers help on
+    # things Aadi told Atlas (missed reminders, repeated asks, open commitments);
+    # never small talk. Counts toward the cap via proactive_log above.
+    if mem.get("last_pattern_scan_date") != today_str:
+        mem["last_pattern_scan_date"] = today_str
+        save_memory(mem)
+        offer = detect_patterns(mem)
+        if offer.get("decision") == "OFFER" and offer.get("message"):
+            await send_human(chat_id, offer["message"])
+            mem = load_memory()
+            mem.setdefault("proactive_log", []).append({
+                "time": datetime.now().isoformat(),
+                "message": offer["message"],
+                "reason": "pattern: " + offer.get("reason", ""),
+                "pattern_key": offer.get("pattern_key", ""),
+                "related_fact_ids": offer.get("related_fact_ids", []),
+            })
+            # Stash the offer so a "yeah, set it" reply on Telegram has context
+            # to act on (telegram_relay.consume_pattern_offer picks this up).
+            mem["pending_pattern_offer"] = {"text": offer["message"], "time": datetime.now().isoformat()}
+            save_memory(mem)
+            print(f"[heartbeat] pattern OFFER: {offer['message']}")
+            return
+
+    # 9. Gather live signals — facts, Aadi's teams/F1, important email
     facts = mem.get("facts", [])
-    if not facts:
-        print("[heartbeat] skipped: no facts")
-        return
+    sports = _gather_sports()
+    important_email = _gather_important_email()
 
     # 10. Relevance gate — pure code, no AI call
     lookahead_cutoff = (now.date() + timedelta(days=BRAIN_LOOKAHEAD_DAYS)).isoformat()
@@ -415,13 +539,8 @@ async def _heartbeat_tick():
         f.get("created") and (now - datetime.fromisoformat(f["created"])).total_seconds() < 86400
         for f in facts
     )
-    last_brain_time = mem.get("last_brain_call_time")
-    spontaneity = (
-        (not last_brain_time or datetime.fromisoformat(last_brain_time).date() != now.date())
-        and 14 <= hour < 18
-    )
 
-    if not (upcoming or followup_due or fresh or spontaneity):
+    if not (upcoming or followup_due or fresh or sports or important_email):
         print("[heartbeat] skipped: nothing relevant")
         return
 
@@ -429,7 +548,7 @@ async def _heartbeat_tick():
     mem["last_brain_call_time"] = now.isoformat()
     save_memory(mem)
 
-    decision = decide_proactive(mem)
+    decision = decide_proactive(mem, sports=sports, important_email=important_email)
     if decision.get("decision") == "SPEAK" and decision.get("message"):
         await send_human(chat_id, decision["message"])
         mem = load_memory()

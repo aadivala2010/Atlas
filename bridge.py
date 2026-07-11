@@ -10,6 +10,10 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 from pathlib import Path
 from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email import encoders
+import mimetypes
 
 # ── Win32 helpers for wallpaper mode ──────────────────────────────────────────
 _user32 = ctypes.windll.user32
@@ -134,6 +138,11 @@ EMAIL_PASSWORD  = os.getenv("EMAIL_PASSWORD") or os.getenv("ATLAS_PASSWORD", "")
 HOME_BASE       = os.getenv("HOME_BASE", str(Path(__file__).resolve().parent))
 USER_ROOT       = os.getenv("USER_ROOT", str(Path.home()))
 
+# ── Self-expanding toolkit ─────────────────────────────────────────────────────
+import tool_plugins
+import tool_builder
+tool_plugins.load_all()  # scan atlas_tools/ once at startup; /reload rescans
+
 BLOCKED_PATHS = [r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)"]
 
 def is_safe_path(path):
@@ -156,6 +165,45 @@ def resolve_path(path):
     if first.lower() in _KNOWN_FOLDERS:
         return os.path.join(USER_ROOT, first.capitalize(), rest)
     return os.path.join(HOME_BASE, path)
+
+# ── Bounded deep search (open_app / open_folder fallback) ─────────────────────
+# A profile that contains a dev project (e.g. this one, with a multi-thousand-
+# file .venv sitting on the Desktop) can make an unbounded os.walk of USER_ROOT
+# take minutes, freezing whatever called it. These directory NAMES are pruned
+# from traversal entirely (not just skipped) so os.walk never descends into
+# them, and a hard time budget guarantees a caller never waits past `timeout`
+# seconds even on a huge profile.
+_DEEP_SEARCH_SKIP_DIRNAMES = {
+    "node_modules", ".venv", "venv", ".git", "__pycache__", "$recycle.bin",
+}
+_DEEP_SEARCH_SKIP_SUBSTR = (
+    "\\windows\\", "\\system32", "\\programdata\\",
+    "\\appdata\\local\\", "\\appdata\\roaming\\npm", "\\temp\\", "\\tmp\\",
+)
+
+def _deep_search(root, match_file=None, match_dir=None, timeout=8.0):
+    """Bounded, pruned os.walk. match_file(name)/match_dir(name) are predicates.
+    Returns ("dir"|"file", full_path) for the first match — dirs checked before
+    files at each level, matching the original unbounded-search behavior this
+    replaces — or None if nothing matches within `timeout` seconds."""
+    deadline = time.time() + timeout
+    for dirpath, dirnames, filenames in os.walk(root):
+        if time.time() > deadline:
+            break
+        dl = "\\" + dirpath.lower() + "\\"
+        if any(s in dl for s in _DEEP_SEARCH_SKIP_SUBSTR):
+            dirnames[:] = []
+            continue
+        dirnames[:] = [d for d in dirnames if d.lower() not in _DEEP_SEARCH_SKIP_DIRNAMES]
+        if match_dir:
+            for d in dirnames:
+                if match_dir(d):
+                    return ("dir", os.path.join(dirpath, d))
+        if match_file:
+            for f in filenames:
+                if match_file(f):
+                    return ("file", os.path.join(dirpath, f))
+    return None
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI()
@@ -185,12 +233,10 @@ class CommandRequest(BaseModel):
 
 # ── Gemini LLM proxy ──────────────────────────────────────────────────────────
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-_GEMINI_MODELS = [
-    "gemini-3.1-flash-lite",
-    # Rolling alias — tracks the current flash-lite so the fallback can't rot
-    # like a pinned version name (the 2.5 models 404'd after retirement).
-    "gemini-flash-lite-latest",
-]
+# Per Aadi's standing rule: ONE model only, gemini-3.1-flash-lite — no other
+# model anywhere, no fallback chain. Kept as a single-item list so the existing
+# for-loop retry logic (429/5xx backoff) still works unchanged.
+_GEMINI_MODELS = ["gemini-3.1-flash-lite"]
 
 # ── UI Automation: text-only "eyes" and "hands" for computer use ──────────────
 # All pywinauto/UIA work runs on ONE dedicated worker thread:
@@ -625,6 +671,14 @@ async def proxy_llm(req: LLMRequest):
     message = await asyncio.to_thread(_call_gemini_blocking, body)
     return {"message": message}
 
+@app.get("/api/tools")
+async def list_dynamic_tools():
+    """Self-built plugin tools (atlas_tools/) as OpenAI-style function specs, so
+    each brain can append them to what it hands the model. Also reports which
+    plugin files are currently disabled and why."""
+    return {"tools": tool_plugins.specs_openai(), "disabled": tool_plugins.summary()["disabled"]}
+
+
 @app.post("/api/execute")
 async def execute_action(req: CommandRequest):
     # open_app has ~10 success returns scattered through its branch, all of
@@ -686,22 +740,34 @@ async def _dispatch_action(req: CommandRequest):
         elif action == "search_files":
             pattern = data.get("pattern", "*")
             root = data.get("root", USER_ROOT)
-            matches = []
             keyword = pattern.replace("*", "").lower()
-            for dirpath, dirnames, filenames in os.walk(root):
-                dl = dirpath.lower()
-                if any(b in dl for b in ["windows", "system32", "appdata\\local\\temp", "appdata\\roaming\\npm", "node_modules"]):
-                    continue
-                for d in dirnames:
-                    if keyword in d.lower():
-                        matches.append(os.path.join(dirpath, d) + "\\")
-                        if len(matches) >= 30:
-                            break
-                for fname in filenames:
-                    if keyword in fname.lower():
-                        matches.append(os.path.join(dirpath, fname))
-                if len(matches) >= 30:
-                    break
+
+            def _search(root, keyword, timeout=8.0):
+                # Bounded/pruned like _deep_search (see comment there) — a sparse
+                # or no-match keyword would otherwise walk the whole profile.
+                deadline = time.time() + timeout
+                found = []
+                for dirpath, dirnames, filenames in os.walk(root):
+                    if time.time() > deadline or len(found) >= 30:
+                        break
+                    dl = "\\" + dirpath.lower() + "\\"
+                    if any(s in dl for s in _DEEP_SEARCH_SKIP_SUBSTR):
+                        dirnames[:] = []
+                        continue
+                    dirnames[:] = [d for d in dirnames if d.lower() not in _DEEP_SEARCH_SKIP_DIRNAMES]
+                    for d in dirnames:
+                        if keyword in d.lower():
+                            found.append(os.path.join(dirpath, d) + "\\")
+                            if len(found) >= 30:
+                                break
+                    for fname in filenames:
+                        if keyword in fname.lower():
+                            found.append(os.path.join(dirpath, fname))
+                            if len(found) >= 30:
+                                break
+                return found
+
+            matches = await asyncio.to_thread(_search, root, keyword)
             return {"status": "success", "output": f"Found {len(matches)} items:\n" + "\n".join(matches[:30])}
 
         # ── 4. READ FILE ─────────────────────────────────────────────────────
@@ -1097,17 +1163,14 @@ async def _dispatch_action(req: CommandRequest):
                         os.startfile(candidate)
                         return {"status": "success", "message": f"Opened {fname}."}
 
-            # Deep search for .exe in non-system folders
-            for dirpath, dirnames, filenames in os.walk(USER_ROOT):
-                skip = ["windows", "system32", "node_modules", "\\temp\\", "\\tmp\\"]
-                if any(b in dirpath.lower() for b in skip):
-                    continue
-                for fname in filenames:
-                    if fname.lower() == target_lower + ".exe":
-                        full = os.path.join(dirpath, fname)
-                        print(f"[open_app] Found exe: {full}")
-                        subprocess.Popen([full])
-                        return {"status": "success", "message": f"Launched {fname}."}
+            # Deep search for .exe in non-system folders (bounded — see _deep_search)
+            exe_target = target_lower + ".exe"
+            found = await asyncio.to_thread(_deep_search, USER_ROOT, match_file=lambda f: f.lower() == exe_target)
+            if found:
+                _, full = found
+                print(f"[open_app] Found exe: {full}")
+                subprocess.Popen([full])
+                return {"status": "success", "message": f"Launched {os.path.basename(full)}."}
 
             return {"status": "error", "message": f"Could not find the app '{target}'. Make sure it is installed."}
 
@@ -1153,23 +1216,22 @@ async def _dispatch_action(req: CommandRequest):
                 except Exception:
                     pass
 
-            # Full deep search — exact folder/file name match
-            for dirpath, dirnames, filenames in os.walk(USER_ROOT):
-                dl = dirpath.lower()
-                if any(b in dl for b in ["windows", "system32", "appdata\\local\\temp", "appdata\\roaming\\npm", "node_modules"]):
-                    continue
-                for d in dirnames:
-                    if d.lower() == name.lower():
-                        full = os.path.join(dirpath, d)
-                        print(f"[open_folder] Found folder: {full}")
-                        subprocess.Popen(['explorer', full])
-                        return {"status": "success", "message": f"Opened folder: {d}"}
-                for f in filenames:
-                    if f.lower() == name.lower():
-                        full = os.path.join(dirpath, f)
-                        print(f"[open_folder] Found file: {full}")
-                        os.startfile(full)
-                        return {"status": "success", "message": f"Opened file: {f}"}
+            # Full deep search — exact folder/file name match (bounded — see _deep_search)
+            name_lower = name.lower()
+            found = await asyncio.to_thread(
+                _deep_search, USER_ROOT,
+                match_dir=lambda d: d.lower() == name_lower,
+                match_file=lambda f: f.lower() == name_lower,
+            )
+            if found:
+                kind, full = found
+                if kind == "dir":
+                    print(f"[open_folder] Found folder: {full}")
+                    subprocess.Popen(['explorer', full])
+                    return {"status": "success", "message": f"Opened folder: {os.path.basename(full)}"}
+                print(f"[open_folder] Found file: {full}")
+                os.startfile(full)
+                return {"status": "success", "message": f"Opened file: {os.path.basename(full)}"}
 
             return {"status": "error", "message": f"Could not find anything named '{name}' on your computer."}
 
@@ -1323,6 +1385,7 @@ async def _dispatch_action(req: CommandRequest):
             to = data.get("to")
             subject = data.get("subject")
             body = data.get("body")
+            attachment_path = data.get("attachment_path")
             # Never send a half-baked email. If the user didn't actually supply a
             # subject AND body, refuse and make Atlas ask for them first — do NOT
             # let the model invent generic filler and fire it off.
@@ -1330,14 +1393,63 @@ async def _dispatch_action(req: CommandRequest):
                 return {"status": "error", "message": "MISSING_EMAIL_DETAILS: No recipient. Ask Aadi who to send it to."}
             if not (subject or "").strip() or not (body or "").strip():
                 return {"status": "error", "message": "MISSING_EMAIL_DETAILS: Do not retry send_email and do not invent content. Ask Aadi for the subject and body first, then send exactly what he gives you."}
-            msg = MIMEText(body)
+
+            # Backstop for the "here's the file" failure: the model wrote a body
+            # that promises an attachment but forgot to pass attachment_path. Do
+            # NOT send a text-only email that lies about a file — force the model
+            # to actually supply the path. This catches the case the model's own
+            # tool call missed, regardless of which brain called it.
+            if not attachment_path:
+                lowered = (subject + " " + body).lower()
+                if re.search(r"\b(attach(ed|ing|ment)|here'?s the file|here is the file|see attached|please find|find (it )?attached|attached (is|are|you'?ll find))\b", lowered):
+                    return {"status": "error", "message": "ATTACHMENT_IMPLIED_BUT_MISSING: The body refers to a file/attachment but no attachment_path was given. Re-send with attachment_path set to the file Aadi wants, or rewrite the body so it doesn't claim a file is attached. Do NOT tell Aadi the file was sent."}
+
+            if attachment_path:
+                # Resolve/validate BEFORE building the message — an attachment
+                # request that can't actually be attached must error, never
+                # silently send a text-only email while claiming it was attached.
+                resolved = resolve_path(attachment_path)
+                # A bare filename ("test.txt") resolves into the project folder,
+                # not the Desktop — but "email me test.txt, it's on my desktop" is
+                # exactly how this gets phrased. If the resolved path isn't a real
+                # file, hunt for the basename in the personal content folders
+                # before giving up, so the attach path doesn't depend on the model
+                # guessing the right prefix.
+                if not os.path.isfile(resolved):
+                    base = os.path.basename(attachment_path.replace("/", "\\"))
+                    for loc in ("Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music"):
+                        cand = os.path.join(USER_ROOT, loc, base)
+                        if os.path.isfile(cand):
+                            resolved = cand
+                            break
+                if not is_safe_path(resolved):
+                    return {"status": "error", "message": f"Refusing to attach from a blocked path: {attachment_path}"}
+                if not os.path.isfile(resolved):
+                    return {"status": "error", "message": f"ATTACHMENT_NOT_FOUND: '{attachment_path}' doesn't exist. Do not claim it was sent/attached."}
+                size = os.path.getsize(resolved)
+                if size > 20 * 1024 * 1024:  # Gmail's real cap is ~25MB; leave headroom for base64 overhead
+                    return {"status": "error", "message": f"ATTACHMENT_TOO_LARGE: '{attachment_path}' is {size // (1024*1024)}MB, over the 20MB limit. Do not claim it was sent."}
+
+                msg = MIMEMultipart()
+                msg.attach(MIMEText(body))
+                ctype, _ = mimetypes.guess_type(resolved)
+                maintype, subtype = (ctype.split("/", 1) if ctype else ("application", "octet-stream"))
+                with open(resolved, "rb") as f:
+                    part = MIMEBase(maintype, subtype)
+                    part.set_payload(f.read())
+                encoders.encode_base64(part)
+                part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(resolved)}"')
+                msg.attach(part)
+            else:
+                msg = MIMEText(body)
+
             msg['Subject'] = subject
             msg['From'] = EMAIL_ADDRESS
             msg['To'] = to
             with smtplib.SMTP_SSL('smtp.gmail.com', 465) as server:
                 server.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
                 server.send_message(msg)
-            return {"status": "success", "message": f"Email sent to {to}"}
+            return {"status": "success", "message": f"Email sent to {to}" + (f" with {os.path.basename(attachment_path)} attached" if attachment_path else "")}
 
         # ── 10. READ EMAILS ───────────────────────────────────────────────────
         elif action == "read_emails":
@@ -1361,6 +1473,28 @@ async def _dispatch_action(req: CommandRequest):
             mail.close()
             mail.logout()
             return {"status": "success", "output": "\n".join(emails) if emails else "No emails"}
+
+        # ── 10b. SELF-EXPANDING TOOLKIT ───────────────────────────────────────
+        elif action == "request_new_tool":
+            # The model calls this when it lacks a tool. It does NOT build
+            # anything — it just signals the brain to ask Aadi for permission on
+            # his current channel. The brain watches for NEED_TOOL_PERMISSION.
+            cap = (data.get("capability") or "").strip()
+            if not cap:
+                return {"status": "error", "message": "Describe what the new tool should do."}
+            return {"status": "success",
+                    "output": f"NEED_TOOL_PERMISSION::{cap}"}
+        elif action == "build_tool":
+            # Only reached AFTER the brain got Aadi's explicit yes.
+            return await asyncio.to_thread(tool_builder.build_tool, data.get("capability", ""))
+        elif action == "reload_tools":
+            summary = tool_plugins.load_all()
+            loaded = ", ".join(t["name"] for t in summary["loaded"]) or "none"
+            disabled = summary["disabled"]
+            msg = f"Reloaded tools. Active: {loaded}."
+            if disabled:
+                msg += " Disabled: " + "; ".join(f"{d['file']} ({d['error']})" for d in disabled)
+            return {"status": "success", "output": msg}
 
         # ── 11. SYSTEM CONTROL ───────────────────────────────────────────────
         elif action == "system_control":
@@ -2115,6 +2249,13 @@ async def _dispatch_action(req: CommandRequest):
                 if _saved_wallpaper_path:
                     _restore_wallpaper(_saved_wallpaper_path)
                 return {"status": "success", "message": "Wallpaper mode disabled"}
+
+        # ── Dynamically-built plugin tools (atlas_tools/) ────────────────────
+        # Anything not matched above may be a self-built tool. Runs in a thread
+        # since plugin code is arbitrary/blocking; a crash inside is caught by
+        # run_tool and never takes down the bridge.
+        if tool_plugins.has(action):
+            return await asyncio.to_thread(tool_plugins.run_tool, action, data)
 
         return {"status": "error", "message": f"Unknown action: {action}"}
 

@@ -25,9 +25,11 @@ Aadi's email address is aadivala2010@gmail.com — that is the account send_emai
 
 /f <name> = open folder/file | /app <name> = app | /web <url> = website
 
-RULES: Do it (don't ask). Confirm success. No C:\\Windows/System32/Program Files. Plain text ONLY — never Markdown: no *, **, #, backticks or bullet syntax; write plain sentences, use "- " for lists. Today: __TODAY__
+RULES: Do it (don't ask), EXCEPT destructive steps (delete, shut down/restart, kill a process, or a shell command that erases/formats) — Aadi will be shown a Yes/No confirm before those run; call the tool normally and the app handles the prompt. Confirm success. No C:\\Windows/System32/Program Files. Plain text ONLY — never Markdown: no *, **, #, backticks or bullet syntax; write plain sentences, use "- " for lists. Today: __TODAY__
 
-EMAIL: send_email needs a real subject AND body from Aadi. If he asks you to email someone without giving both, do NOT call send_email and do NOT invent content — ask him for the subject and body first, then send exactly that.
+EMAIL: send_email needs a real subject AND body from Aadi. If he asks you to email someone without giving both, do NOT call send_email and do NOT invent content — ask him for the subject and body first, then send exactly that. If he asks you to email a FILE, you MUST set attachment_path to that file's real path in the SAME send_email call — never write a body like "here's the file" without attachment_path or the email goes out empty. If you don't know the exact path, find it or ask; don't claim it was sent until send_email returns success.
+
+MISSING TOOL (HARD RULE, overrides all other behavior): If Aadi asks you to DO something and no tool above can do it, you MUST call request_new_tool with a one-sentence description — do not just say "I can't do that" or offer a workaround instead. Call request_new_tool FIRST, every time, no exceptions. NEVER open an app as a workaround for a missing ability (e.g. open_app("Telegram") to try to manually send a file) — it will not work and wastes minutes; call request_new_tool instead. Sending a file through Telegram specifically: you have no tool for that, call request_new_tool for it — send_email can attach one local file if Aadi would rather have it emailed, but offer that only AFTER calling request_new_tool, never instead of it. Other examples: converting to a format you have no tool for, generating an image. Don't call it for things an existing tool already covers.
 
 LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "from now on / whenever I say X do Y / remember to ...", call save_preference with one clear one-line rule, then confirm. Any SAVED USER PREFERENCES shown below OVERRIDE your defaults; when one applies, follow it SILENTLY — never tell Aadi you are using a saved preference, never quote it, never cite an id. Just act as if it were your natural behavior.
 
@@ -60,8 +62,9 @@ const openRouterTools = [
   fn("system_control", "Screenshot/volume/brightness/power", { control: { type: "string" }, value: { type: "integer" } }, ["control"]),
   fn("get_active_window", "Active window"),
   fn("clipboard_ops", "Clipboard", { operation: { type: "string" }, text: { type: "string" } }, ["operation"]),
-  fn("send_email", "Send email", { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } }, ["to", "subject", "body"]),
+  fn("send_email", "Send email. Can optionally attach ONE local file (under 20MB) with attachment_path.", { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" }, attachment_path: { type: "string" } }, ["to", "subject", "body"]),
   fn("read_emails", "Read emails"),
+  fn("request_new_tool", "Call ONLY when no existing tool can do what Aadi asked. Describe the missing ability in one sentence. Asks Aadi to have Claude Code build it.", { capability: { type: "string" } }, ["capability"]),
   fn("save_preference", "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or tells you to remember something.", { rule: { type: "string" } }, ["rule"]),
   fn("inspect_ui", "Your eyes: list a window's buttons/fields/controls with names and click coordinates. Inspect BEFORE clicking and re-inspect to verify results.", { window: { type: "string" }, filter: { type: "string" } }),
   fn("click_element", "Click a control by its name from inspect_ui (always prefer this over control_mouse coordinates)", { name: { type: "string" }, window: { type: "string" }, control_type: { type: "string" }, index: { type: "integer" } }, ["name"]),
@@ -185,6 +188,8 @@ function App() {
   const [weather, setWeather] = useState(null) // { tempF, icon, label } | { error:true } | null (loading)
   const [suggPool] = useState(() => shuffled(SUGGESTION_POOL)) // fixed random order for this session
   const [suggStart, setSuggStart] = useState(0)                // window offset, advances on a timer
+  const [dynamicTools, setDynamicTools] = useState([])         // self-built plugin tools from atlas_tools/
+  const [pendingAction, setPendingAction] = useState(null)     // {type:'confirm',action,args,desc} | {type:'build',capability} awaiting Yes/No
   const conversationRef = useRef([])   // single source of truth for AI history (never rendered)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
@@ -192,7 +197,9 @@ function App() {
   const audioRef = useRef(null)
   const pendingCodingRef = useRef(false) // true while waiting for the project name after /coding
   const pendingEditingRef = useRef(false) // true while waiting for the video description after /editing
-  const MAX_TOOL_DEPTH = 12  // room for see-act-VERIFY cycles (~5 verified steps)
+  const MAX_TOOL_DEPTH = 8    // agent-mode safety rail: max 8 tool-call steps per task
+  const AGENT_TIMEOUT_MS = 120000  // 2-minute wall clock, then report partial progress
+  const turnStartRef = useRef(0)   // set when a turn begins, for the timeout rail
   // Token budget: history + tool blobs are resent on EVERY call (and every
   // tool-loop iteration), so these caps are the main cost dial. FOCUS rule
   // means old turns are context only — 8 turns is plenty.
@@ -343,6 +350,31 @@ function App() {
     }
   }
 
+  // Self-built plugin tools (atlas_tools/) — fetched from the bridge so agent
+  // mode can call them like any built-in. Refreshed on mount and via /reload.
+  const loadDynamicTools = useCallback(async () => {
+    try {
+      const res = await fetch(`${BRIDGE_BASE}/api/tools`)
+      const json = await res.json()
+      setDynamicTools(Array.isArray(json.tools) ? json.tools : [])
+    } catch { /* bridge not up yet — ignore, they'll load on next /reload */ }
+  }, [])
+
+  useEffect(() => { loadDynamicTools() }, [loadDynamicTools])
+
+  // Destructive tool calls that must get Aadi's Yes/No here on the desktop
+  // before they run — mirrors the same rule on the Telegram side. Returns a
+  // human description if the call is destructive, else null.
+  const destructiveDesc = (name, args) => {
+    const a = args || {}
+    if (name === 'delete_file') return `delete "${a.path || '?'}" (to Recycle Bin)`
+    if (name === 'find_duplicates' && a.delete) return `delete duplicate files under "${a.path || '?'}"`
+    if (name === 'manage_processes' && ['kill', 'terminate', 'end'].includes(String(a.operation || '').toLowerCase())) return `kill process "${a.name || a.pid || '?'}"`
+    if (name === 'system_control' && ['shutdown', 'restart', 'sleep', 'empty_recycle_bin'].includes(String(a.control || '').toLowerCase())) return `run system power action: ${a.control}`
+    if (name === 'run_shell' && /\b(del|erase|rmdir|rd|remove-item|rm|format|diskpart)\b/i.test(String(a.command || ''))) return `run a shell command that deletes/formats: ${a.command}`
+    return null
+  }
+
   const shouldUseToolsForText = (text) => {
     const value = (text || "").trim().toLowerCase()
     if (!value) return false
@@ -367,9 +399,11 @@ function App() {
   }
 
   const processTurn = async (localHistory, depth = 0, useTools = true, prefsBlock = '') => {
-    // Out of tool budget: make one last call *without* tools so the model reports
-    // what it accomplished so far, instead of a hardcoded error string.
-    const outOfBudget = depth >= MAX_TOOL_DEPTH
+    // Out of tool budget (8 steps) OR out of time (2 min): make one last call
+    // *without* tools so the model reports what it accomplished so far, instead
+    // of a hardcoded error string.
+    const outOfTime = turnStartRef.current && (Date.now() - turnStartRef.current) > AGENT_TIMEOUT_MS
+    const outOfBudget = depth >= MAX_TOOL_DEPTH || outOfTime
     if (depth > MAX_TOOL_DEPTH + 1) return { text: "Stopped: too many tool calls.", history: localHistory }
 
     const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
@@ -379,7 +413,7 @@ function App() {
     const requestBody = {
       system: systemWithDate,
       messages: localHistory,
-      tools: openRouterTools,
+      tools: [...openRouterTools, ...dynamicTools],
       use_tools: useTools && !outOfBudget,
       temperature: 0.2,
       max_tokens: useTools ? 1024 : 512
@@ -391,6 +425,27 @@ function App() {
 
     const toolCalls = message.tool_calls || []
     if (toolCalls.length > 0) {
+      // Feature 4: model wants an ability it lacks — ask permission on desktop.
+      // Halt returns the PRE-call history (drops the orphaned tool-call turn so
+      // Gemini won't 400 on the next request); pendingAction drives the buttons.
+      const buildCall = toolCalls.find(c => c.function?.name === 'request_new_tool')
+      if (buildCall) {
+        let a = {}; try { a = JSON.parse(buildCall.function?.arguments || '{}') } catch { a = {} }
+        const cap = (a.capability || '').trim()
+        if (cap) {
+          setPendingAction({ type: 'build', capability: cap })
+          return { text: `I can't do that yet. Want me to have Claude Code build a tool for it?\n(${cap})`, history: localHistory, halt: true }
+        }
+      }
+      // Any destructive step pauses for a Yes/No confirm on the desktop.
+      for (const c of toolCalls) {
+        let a = {}; try { a = JSON.parse(c.function?.arguments || '{}') } catch { a = {} }
+        const desc = destructiveDesc(c.function?.name, a)
+        if (desc) {
+          setPendingAction({ type: 'confirm', action: c.function?.name, args: a, desc })
+          return { text: `Heads up — that would ${desc}. Want me to go ahead?`, history: localHistory, halt: true }
+        }
+      }
       for (const call of toolCalls) {
         const name = call.function?.name
         let args = {}
@@ -413,11 +468,54 @@ function App() {
     return { text: textResponse, history: newHistory }
   }
 
+  // Aadi answered a pending Yes/No confirm (destructive step, or "build a new
+  // tool?"). Runs the action only on approval. This is the desktop side of the
+  // channel-aware permission rule.
+  const resolvePending = async (approved) => {
+    const pending = pendingAction
+    setPendingAction(null)
+    if (!pending) return
+    if (!approved) {
+      addMessage('ai', pending.type === 'build' ? "No worries, skipping that." : "Okay, skipped that — nothing changed.")
+      return
+    }
+    setIsProcessing(true)
+    try {
+      if (pending.type === 'build') {
+        addMessage('ai', "On it — hiring Claude Code to build that. Give me a minute or two...")
+        const r = await callBridge('build_tool', { capability: pending.capability })
+        await callBridge('reload_tools', {})
+        await loadDynamicTools()
+        addMessage('ai', String(r))
+      } else {
+        addMessage('ai', "Okay, doing it now.")
+        const r = await callBridge(pending.action, pending.args)
+        addMessage('ai', String(r))
+      }
+    } catch (e) {
+      addMessage('ai', "Error: " + e.message)
+    } finally {
+      setIsProcessing(false)
+    }
+  }
+
   const handleSend = async (overrideText) => {
     const text = (overrideText ?? input).trim()
     if (!text || isProcessing) return
     setInput('')
     if (inputRef.current) inputRef.current.style.height = 'auto'
+
+    // A confirm/build question is open — interpret a typed yes/no as the answer.
+    // Anything else clears the prompt and is handled as a fresh request.
+    if (pendingAction) {
+      if (/^(y|ya|yea|yeah|yep|yes|sure|ok|okay|do it|go|go ahead|confirm|yup|build it)\b/i.test(text)) {
+        addMessage('user', text); resolvePending(true); return
+      }
+      if (/^(n|no|nope|nah|don'?t|cancel|stop|skip|forget it|nevermind|never ?mind|leave it)\b/i.test(text)) {
+        addMessage('user', text); resolvePending(false); return
+      }
+      setPendingAction(null)
+    }
 
     // Any slash command cancels a pending /coding or /editing prompt — it
     // must not swallow the next message as a project name or video query.
@@ -457,6 +555,14 @@ function App() {
     if (text === '/mute') {
       setVoiceEnabled(false)
       stopSpeaking()
+      return
+    }
+
+    if (text === '/reload') {
+      addMessage('user', text)
+      const r = await callBridge('reload_tools', {})
+      await loadDynamicTools()
+      addMessage('ai', String(r))
       return
     }
 
@@ -505,6 +611,7 @@ function App() {
     addMessage('user', text)
     setIsProcessing(true)
     const gen = genRef.current
+    turnStartRef.current = Date.now()   // start the 2-minute agent-mode clock
     const rawHistory = [...conversationRef.current, { role: 'user', content: text }]
     const updatedHistory = sliceHistory(rawHistory)
     abortRef.current = new AbortController()
@@ -626,6 +733,16 @@ function App() {
                       </div>
                     )}
                   </div>
+                </div>
+              )}
+              {pendingAction && !isProcessing && (
+                <div className="confirm-actions" style={{ display: 'flex', gap: '8px', margin: '4px 0 10px' }}>
+                  <button className="suggestion-chip" onClick={() => resolvePending(true)}>
+                    <span>{pendingAction.type === 'build' ? 'Yes, build it' : 'Yes, go ahead'}</span>
+                  </button>
+                  <button className="suggestion-chip" onClick={() => resolvePending(false)}>
+                    <span>No</span>
+                  </button>
                 </div>
               )}
               <div ref={messagesEndRef} />
