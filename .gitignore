@@ -7,3 +7,4 @@ __pycache__/
 .venv/
 atlas_notes.json
 atlas_preferences.json
+atlas_memory.json

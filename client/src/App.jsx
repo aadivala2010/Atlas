@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import Grainient from './components/Grainient/Grainient'
 import { SplineScene } from './components/ui/splite'
+import { PERSONALITY } from './personality'
 import './App.css'
 
 // 127.0.0.1, not localhost: localhost resolves to ::1 first on this machine and
@@ -254,7 +255,7 @@ function App() {
 
     const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
     const modeInstruction = MODE_INSTRUCTIONS[currentMode] || MODE_INSTRUCTIONS.general
-    const systemWithDate = `${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}${prefsBlock ? `\n\n${prefsBlock}` : ''}`
+    const systemWithDate = `${PERSONALITY}\n\n${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}${prefsBlock ? `\n\n${prefsBlock}` : ''}`
 
     const requestBody = {
       system: systemWithDate,

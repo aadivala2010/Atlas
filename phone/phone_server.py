@@ -9,6 +9,7 @@ API call requires the key from ATLAS_PHONE_KEY in the project .env.
 import json
 import re
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -23,6 +24,10 @@ PHONE_DIR = Path(__file__).resolve().parent
 PROJECT = PHONE_DIR.parent
 BRIDGE = "http://127.0.0.1:5000"
 PORT = 5050
+
+# personality.py lives in the project root, one level up from phone/.
+sys.path.insert(0, str(PROJECT))
+from personality import PERSONALITY
 
 
 def _read_env(path):
@@ -224,7 +229,7 @@ def process_turn(history, depth, use_tools, tools_used):
     if depth > MAX_TOOL_DEPTH + 1:
         return "Stopped: too many tool calls.", history
     today = time.strftime("%A, %B %d, %Y")
-    system_text = SYSTEM_INSTRUCTION.replace("__TODAY__", today) + "\n\nACTIVE MODE: GENERAL\nBe concise and helpful."
+    system_text = PERSONALITY + "\n\n" + SYSTEM_INSTRUCTION.replace("__TODAY__", today) + "\n\nACTIVE MODE: GENERAL\nBe concise and helpful."
     if use_tools:
         prefs_block = call_bridge("get_preferences", {})
         if prefs_block.startswith("SAVED USER PREFERENCES"):

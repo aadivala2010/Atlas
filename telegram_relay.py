@@ -1,6 +1,7 @@
 """
 JARVIS Telegram Relay using Gemini for cloud model inference.
 """
+import asyncio
 import logging
 import os
 import re
@@ -11,6 +12,10 @@ from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from env_config import load_dotenv
+from personality import PERSONALITY
+import humanize
+from humanize import send_human
+from proactive import record_user_activity, extract_facts, heartbeat_loop
 
 load_dotenv()
 
@@ -339,6 +344,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     if not text:
         return
+    record_user_activity(update.effective_chat.id)
 
     # A bare _coding asked "which project?" — the next plain message is the
     # answer (a _command instead cancels the question and runs normally).
@@ -391,7 +397,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         today_str = date.today().strftime("%A, %B %d, %Y")
         use_tools = should_use_tools_for_text(text)
-        system_with_date = (SYSTEM_INSTRUCTION if use_tools else LIGHTWEIGHT_CHAT_INSTRUCTION).replace("__TODAY__", today_str)
+        system_with_date = PERSONALITY + "\n\n" + (
+            SYSTEM_INSTRUCTION if use_tools else LIGHTWEIGHT_CHAT_INSTRUCTION
+        ).replace("__TODAY__", today_str)
         if use_tools:
             prefs_block = call_bridge("get_preferences", {})
             if prefs_block.startswith("SAVED USER PREFERENCES"):
@@ -462,8 +470,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         sessions[user_id] = history
 
         reply = clean_text(final_text) or "Done."
-        for i in range(0, len(reply), 4000):
-            await update.message.reply_text(reply[i:i + 4000])
+        await send_human(update.effective_chat.id, reply)
+
+        try:
+            plain_turns = []
+            for msg in history:
+                parts = msg.get("parts", [])
+                turn_text = "".join(p.get("text", "") for p in parts if p.get("text"))
+                if turn_text:
+                    plain_turns.append({
+                        "role": "Aadi" if msg.get("role") == "user" else "Atlas",
+                        "text": turn_text,
+                    })
+            extract_facts(plain_turns[-4:])
+        except Exception as exc:
+            logger.error(f"extract_facts failed (reply already sent): {exc}")
 
     except Exception as exc:
         logger.error(f"Unhandled error: {exc}", exc_info=True)
@@ -533,7 +554,11 @@ def main():
 
     print("  Polling for messages...\n")
 
-    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    async def _on_startup(application):
+        humanize.set_bot(application.bot)
+        asyncio.create_task(heartbeat_loop())
+
+    app = Application.builder().token(TELEGRAM_TOKEN).post_init(_on_startup).build()
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("clear", clear_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
