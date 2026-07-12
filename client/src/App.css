@@ -103,6 +103,22 @@ html, body, #root {
   animation: appFadeIn 0.7s ease both;
 }
 
+/* Soft blur where scrolled messages get cut off at the top edge */
+#chat-column::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 72px;
+  z-index: 2;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.6) 40%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.6) 40%, transparent 100%);
+}
+
 /* ─── HEADER (full-width top bar) ─── */
 #app-header {
   position: relative;
@@ -205,6 +221,10 @@ html, body, #root {
   scroll-behavior: smooth;
   user-select: text;
   min-height: 0;
+  /* Fade content out toward the top edge — no hard clip line where a
+     scrolled bubble meets the container boundary. */
+  mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.4) 28px, black 64px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.4) 28px, black 64px);
 }
 
 #messages { -ms-overflow-style: none; scrollbar-width: none; }
