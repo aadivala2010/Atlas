@@ -679,6 +679,43 @@ async def list_dynamic_tools():
     return {"tools": tool_plugins.specs_openai(), "disabled": tool_plugins.summary()["disabled"]}
 
 
+# ── Proactive check-ins to the desktop ────────────────────────────────────────
+# The proactive brain (proactive.py, in the Telegram process) decides when Atlas
+# should reach out on its own. Aadi's routing choice: deliver to the DESKTOP when
+# the app is open, else fall back to Telegram. "Open" = the client has polled
+# within DESKTOP_PRESENCE_WINDOW seconds — that poll both drains queued messages
+# AND serves as the presence heartbeat, so there's no separate ping endpoint.
+_proactive_queue: list[str] = []
+_last_desktop_poll = 0.0
+DESKTOP_PRESENCE_WINDOW = 45  # seconds since last poll to still count as "open"
+
+class ProactiveMsg(BaseModel):
+    text: str
+
+@app.get("/api/proactive/poll")
+async def proactive_poll():
+    """Client polls this every ~15s. Marks the desktop present and drains any
+    queued check-ins for it to render."""
+    global _last_desktop_poll, _proactive_queue
+    _last_desktop_poll = time.time()
+    msgs, _proactive_queue = _proactive_queue, []
+    return {"messages": msgs}
+
+@app.get("/api/proactive/presence")
+async def proactive_presence():
+    """The proactive brain checks this to decide desktop-vs-Telegram routing."""
+    return {"open": (time.time() - _last_desktop_poll) < DESKTOP_PRESENCE_WINDOW}
+
+@app.post("/api/proactive/enqueue")
+async def proactive_enqueue(msg: ProactiveMsg):
+    """The proactive brain pushes a check-in here when the desktop is open."""
+    text = (msg.text or "").strip()
+    if text:
+        _proactive_queue.append(text)
+        del _proactive_queue[:-20]  # cap backlog if the app sits closed a while
+    return {"status": "queued", "pending": len(_proactive_queue)}
+
+
 @app.post("/api/execute")
 async def execute_action(req: CommandRequest):
     # open_app has ~10 success returns scattered through its branch, all of

@@ -41,6 +41,37 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 CHEAP_MODEL = "gemini-3.1-flash-lite"
 
 BRIDGE_URL = os.getenv("BRIDGE_URL", "http://127.0.0.1:5000/api/execute").strip()
+# Base (…:5000) for the non-/api/execute endpoints (proactive desktop routing).
+BRIDGE_API_BASE = BRIDGE_URL.rsplit("/api/", 1)[0] if "/api/" in BRIDGE_URL else BRIDGE_URL
+
+
+def _desktop_is_open() -> bool:
+    """True if the desktop app has polled the bridge recently. Blocking — call
+    via asyncio.to_thread from async code."""
+    try:
+        r = requests.get(f"{BRIDGE_API_BASE}/api/proactive/presence", timeout=3)
+        return bool(r.json().get("open"))
+    except Exception:
+        return False
+
+
+async def deliver_proactive(chat_id, message: str) -> None:
+    """Route a proactive check-in to the desktop if the app is open, else
+    Telegram (Aadi's choice — one place, based on app state, never both). Any
+    desktop-delivery hiccup falls back to Telegram so a check-in is never lost."""
+    if await asyncio.to_thread(_desktop_is_open):
+        try:
+            await asyncio.to_thread(
+                lambda: requests.post(
+                    f"{BRIDGE_API_BASE}/api/proactive/enqueue",
+                    json={"text": message}, timeout=5,
+                )
+            )
+            print("[heartbeat] delivered check-in to desktop")
+            return
+        except Exception as exc:
+            print(f"[heartbeat] desktop enqueue failed, using Telegram: {exc}")
+    await send_human(chat_id, message)
 # Same Gmail app-password account bridge.py's send_email/read_emails already
 # use — no separate Google API/OAuth needed for the "important email" signal.
 EMAIL_ADDRESS = os.getenv("EMAIL_ADDRESS") or os.getenv("ATLAS_EMAIL", "")
@@ -470,7 +501,7 @@ async def _heartbeat_tick():
         try:
             message = compose_briefing(mem)
             if message:
-                await send_human(chat_id, message)
+                await deliver_proactive(chat_id, message)
                 mem["last_briefing_date"] = today_str
                 save_memory(mem)
                 print("[heartbeat] sent briefing")
@@ -507,7 +538,7 @@ async def _heartbeat_tick():
         save_memory(mem)
         offer = detect_patterns(mem)
         if offer.get("decision") == "OFFER" and offer.get("message"):
-            await send_human(chat_id, offer["message"])
+            await deliver_proactive(chat_id, offer["message"])
             mem = load_memory()
             mem.setdefault("proactive_log", []).append({
                 "time": datetime.now().isoformat(),
@@ -550,7 +581,7 @@ async def _heartbeat_tick():
 
     decision = decide_proactive(mem, sports=sports, important_email=important_email)
     if decision.get("decision") == "SPEAK" and decision.get("message"):
-        await send_human(chat_id, decision["message"])
+        await deliver_proactive(chat_id, decision["message"])
         mem = load_memory()
         mem.setdefault("proactive_log", []).append({
             "time": datetime.now().isoformat(),

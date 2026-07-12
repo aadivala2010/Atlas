@@ -12,7 +12,7 @@ const BRIDGE_URL = `${BRIDGE_BASE}/api/execute`
 const LLM_URL = `${BRIDGE_BASE}/api/llm`
 
 const MODE_INSTRUCTIONS = {
-  general: "Be concise and helpful.",
+  general: "Just be yourself — warm, casual, and concise, like texting a friend.",
   study: "Explain clearly with steps.",
   coding: "Be precise and technical.",
   research: "Be careful and evidence-based.",
@@ -26,6 +26,8 @@ Aadi's email address is aadivala2010@gmail.com — that is the account send_emai
 /f <name> = open folder/file | /app <name> = app | /web <url> = website
 
 RULES: Do it (don't ask), EXCEPT destructive steps (delete, shut down/restart, kill a process, or a shell command that erases/formats) — Aadi will be shown a Yes/No confirm before those run; call the tool normally and the app handles the prompt. Confirm success. No C:\\Windows/System32/Program Files. Plain text ONLY — never Markdown: no *, **, #, backticks or bullet syntax; write plain sentences, use "- " for lists. Today: __TODAY__
+
+VOICE (this is the same Atlas as on Telegram — talk EXACTLY the same way here): Your personality above isn't just for Telegram, use it here too. Talk like you're texting Aadi: warm, casual, short. When you finish an action, confirm it in one relaxed line like a friend would ("done, opened it", "sent it 👍"), never a stiff robotic report or a status dump. When he's just chatting, greeting, or asking a quick question, drop the operator tone completely and just talk — a sentence or two, match his energy, light natural emoji, banter when it fits. The RULES above govern what you DO; they never change how you SOUND. Same voice as Telegram, every message.
 
 EMAIL: send_email needs a real subject AND body from Aadi. If he asks you to email someone without giving both, do NOT call send_email and do NOT invent content — ask him for the subject and body first, then send exactly that. If he asks you to email a FILE, you MUST set attachment_path to that file's real path in the SAME send_email call — never write a body like "here's the file" without attachment_path or the email goes out empty. If you don't know the exact path, find it or ask; don't claim it was sent until send_email returns success.
 
@@ -133,6 +135,39 @@ const shuffled = (arr) => {
     ;[a[i], a[j]] = [a[j], a[i]]
   }
   return a
+}
+
+// "Double texting" like Atlas on Telegram: split a reply into a few short chat
+// bubbles instead of one wall of text. Mirrors humanize.py's split_bubbles —
+// paragraphs first, long ones split once near a sentence boundary, capped at 3.
+const MAX_BUBBLE_LEN = 240
+const MAX_BUBBLES = 3
+const splitBubbles = (text) => {
+  const paras = String(text || '').split('\n\n').map(p => p.trim()).filter(Boolean)
+  const bubbles = []
+  for (const p of paras) {
+    if (p.length > MAX_BUBBLE_LEN) {
+      const mid = Math.floor(p.length / 2)
+      let best = -1, bestDist = Infinity
+      const re = /[.!?](\s+|$)/g
+      let m
+      while ((m = re.exec(p)) !== null) {
+        const idx = m.index + m[0].length
+        const d = Math.abs(idx - mid)
+        if (d < bestDist) { bestDist = d; best = idx }
+      }
+      if (best > 0 && best < p.length) bubbles.push(p.slice(0, best).trim(), p.slice(best).trim())
+      else bubbles.push(p)
+    } else {
+      bubbles.push(p)
+    }
+  }
+  if (bubbles.length > MAX_BUBBLES) {
+    const head = bubbles.slice(0, MAX_BUBBLES - 1)
+    const tail = bubbles.slice(MAX_BUBBLES - 1).join(' ')
+    return [...head, tail]
+  }
+  return bubbles.filter(Boolean)
 }
 
 // Weather icons — multi-tone (sun amber, cloud slate, moon pale) so the widget
@@ -281,6 +316,53 @@ function App() {
   const addMessage = useCallback((role, text) => {
     setMessages(prev => [...prev, { role, text: role === 'ai' ? stripMarkdown(text) : text }])
   }, [])
+
+  // Post an assistant reply as one or more short bubbles with a brief typing
+  // pause between them — the same "double texting" feel Atlas has on Telegram.
+  // `gen` (optional) lets a /clear mid-send abort the remaining bubbles.
+  const addAiBubbles = useCallback(async (text, gen) => {
+    const bubbles = splitBubbles(text)
+    if (bubbles.length === 0) return
+    for (let i = 0; i < bubbles.length; i++) {
+      if (i > 0) {
+        setToolStatus('typing…')
+        await new Promise(r => setTimeout(r, Math.min(1600, Math.max(500, bubbles[i].length * 12))))
+        if (gen !== undefined && genRef.current !== gen) return
+        setToolStatus('')
+      }
+      addMessage('ai', bubbles[i])
+    }
+  }, [addMessage])
+
+  // Proactive check-ins: poll the bridge for anything Atlas wants to say on its
+  // own. This poll doubles as the desktop "presence" heartbeat — while the app
+  // is open and polling, the proactive brain routes check-ins here instead of
+  // Telegram (Aadi's choice: desktop if open, else Telegram). Arriving messages
+  // render as double-texted bubbles, plus an OS toast if the window isn't focused.
+  useEffect(() => {
+    let stopped = false
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try { Notification.requestPermission() } catch { /* ignore */ }
+    }
+    const poll = async () => {
+      try {
+        const res = await fetch(`${BRIDGE_BASE}/api/proactive/poll`)
+        if (!res.ok) return
+        const data = await res.json()
+        for (const msg of (data.messages || [])) {
+          if (stopped) break
+          await addAiBubbles(msg)
+          speakText(msg)
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+            try { new Notification('Atlas', { body: String(msg).slice(0, 120) }) } catch { /* ignore */ }
+          }
+        }
+      } catch { /* bridge down or app closing — ignore */ }
+    }
+    poll()
+    const id = setInterval(poll, 15000)
+    return () => { stopped = true; clearInterval(id) }
+  }, [addAiBubbles])
 
   // Turn bare URLs in a message into clickable links. In the packaged app the
   // click is caught by main.cjs's window-open handler and opened in the real
@@ -627,7 +709,7 @@ function App() {
       // Discard the result entirely if a /clear happened while we were waiting.
       if (genRef.current !== gen) return
       conversationRef.current = sliceHistory(trimForStorage(result.history))
-      addMessage('ai', result.text)
+      await addAiBubbles(result.text, gen)
       speakText(result.text)
     } catch (e) {
       if (e.name !== 'AbortError' && genRef.current === gen) addMessage('ai', "Error: " + e.message)
