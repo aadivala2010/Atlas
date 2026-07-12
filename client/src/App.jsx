@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import Grainient from './components/Grainient/Grainient'
 import { SplineScene } from './components/ui/splite'
-import { PERSONALITY } from './personality'
 import atlasLogo from './assets/atlas-logo.png'
 import './App.css'
 
@@ -9,84 +8,14 @@ import './App.css'
 // stalls ~2s per request before falling back to IPv4 — every bridge call paid it.
 const BRIDGE_BASE = import.meta.env.VITE_BRIDGE_URL || 'http://127.0.0.1:5000'
 const BRIDGE_URL = `${BRIDGE_BASE}/api/execute`
-const LLM_URL = `${BRIDGE_BASE}/api/llm`
-
-const MODE_INSTRUCTIONS = {
-  general: "Just be yourself — warm, casual, and concise, like texting a friend.",
-  study: "Explain clearly with steps.",
-  coding: "Be precise and technical.",
-  research: "Be careful and evidence-based.",
-  admin: "Be organized and efficient.",
-}
-
-const SYSTEM_INSTRUCTION = `You are ATLAS, a desktop assistant for Aadi. You control the computer.
-
-Aadi's email address is aadivala2010@gmail.com — that is the account send_email sends from and read_emails reads. Never guess or invent an email address.
-
-/f <name> = open folder/file | /app <name> = app | /web <url> = website
-
-RULES: Do it (don't ask), EXCEPT destructive steps (delete, shut down/restart, kill a process, or a shell command that erases/formats) — Aadi will be shown a Yes/No confirm before those run; call the tool normally and the app handles the prompt. Confirm success. No C:\\Windows/System32/Program Files. Plain text ONLY — never Markdown: no *, **, #, backticks or bullet syntax; write plain sentences, use "- " for lists. Today: __TODAY__
-
-VOICE (this is the same Atlas as on Telegram — talk EXACTLY the same way here): Your personality above isn't just for Telegram, use it here too. Talk like you're texting Aadi: warm, casual, short. When you finish an action, confirm it in one relaxed line like a friend would ("done, opened it", "sent it 👍"), never a stiff robotic report or a status dump. When he's just chatting, greeting, or asking a quick question, drop the operator tone completely and just talk — a sentence or two, match his energy, light natural emoji, banter when it fits. The RULES above govern what you DO; they never change how you SOUND. Same voice as Telegram, every message.
-
-EMAIL: send_email needs a real subject AND body from Aadi. If he asks you to email someone without giving both, do NOT call send_email and do NOT invent content — ask him for the subject and body first, then send exactly that. If he asks you to email a FILE, you MUST set attachment_path to that file's real path in the SAME send_email call — never write a body like "here's the file" without attachment_path or the email goes out empty. If you don't know the exact path, find it or ask; don't claim it was sent until send_email returns success.
-
-MISSING TOOL (HARD RULE, overrides all other behavior): If Aadi asks you to DO something and no tool above can do it, you MUST call request_new_tool with a one-sentence description — do not just say "I can't do that" or offer a workaround instead. Call request_new_tool FIRST, every time, no exceptions. NEVER open an app as a workaround for a missing ability (e.g. open_app("Telegram") to try to manually send a file) — it will not work and wastes minutes; call request_new_tool instead. Sending a file through Telegram specifically: you have no tool for that, call request_new_tool for it — send_email can attach one local file if Aadi would rather have it emailed, but offer that only AFTER calling request_new_tool, never instead of it. Other examples: converting to a format you have no tool for, generating an image. Don't call it for things an existing tool already covers.
-
-LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "from now on / whenever I say X do Y / remember to ...", call save_preference with one clear one-line rule, then confirm. Any SAVED USER PREFERENCES shown below OVERRIDE your defaults; when one applies, follow it SILENTLY — never tell Aadi you are using a saved preference, never quote it, never cite an id. Just act as if it were your natural behavior.
-
-FOCUS: Only act on Aadi's latest message. Earlier messages are context only — never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
-
-COMPUTER USE: You cannot see the screen. Your eyes are inspect_ui (a window's buttons/fields with names and coordinates) and ocr_screen (raw screen text with coordinates). To work an app: open/focus it, inspect_ui, then click_element by name (preferred over control_mouse coordinates) or control_keyboard (always pass window when typing into an app). VERIFY: after any click/type/open, do one cheap check (inspect_ui, get_active_window, read the state you changed) proving it worked BEFORE telling Aadi it worked. Never claim unverified success; if something failed, say exactly what actually happened. MULTI-STEP: one step at a time, verify each step, finish the whole task before replying.
-
-LINKS: To open a link you MUST actually call open_web with that exact URL — never say you opened a link without calling open_web. Use judgment on HOW MANY to open: by default open just the single most relevant link; open a few (3 at most) only when Aadi clearly wants to compare or browse options ("show me some", "a few articles"); if he only wants the information or the answer, open none. Never open a tab for every result — that is tab spam. Always list the URLs as plain text in your reply so Aadi has the rest either way.
-
-find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
-
-system_control controls: screenshot, volume_up, volume_down, volume_mute, volume_set (value 0-100), brightness_set (value 0-100), lock, sleep, shutdown, restart, cancel_shutdown, empty_recycle_bin`
-
-const fn = (n, d, p = {}, r = []) => ({ type: "function", function: { name: n, description: d, parameters: { type: "object", properties: p, required: r } } })
-const openRouterTools = [
-  fn("create_folder", "Create folder", { path: { type: "string" } }, ["path"]),
-  fn("open_folder", "Open folder/file", { name: { type: "string" } }, ["name"]),
-  fn("open_app", "Launch app", { app: { type: "string" } }, ["app"]),
-  fn("open_web", "Open URL", { url: { type: "string" } }, ["url"]),
-  fn("search_files", "Search files", { pattern: { type: "string" }, root: { type: "string" } }),
-  fn("read_file", "Read file", { path: { type: "string" } }, ["path"]),
-  fn("edit_file", "Edit file", { path: { type: "string" }, find: { type: "string" }, replace: { type: "string" }, append: { type: "string" } }, ["path"]),
-  fn("manage_file", "Create/write file", { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
-  fn("move_rename", "Move/copy", { source: { type: "string" }, destination: { type: "string" }, operation: { type: "string" } }, ["source", "destination"]),
-  fn("delete_file", "Delete file", { path: { type: "string" } }, ["path"]),
-  fn("list_directory", "List folder", { path: { type: "string" } }),
-  fn("search_web", "Web search", { query: { type: "string" } }, ["query"]),
-  fn("scrape_url", "Fetch URL", { url: { type: "string" } }, ["url"]),
-  fn("run_shell", "Shell cmd", { command: { type: "string" } }, ["command"]),
-  fn("system_control", "Screenshot/volume/brightness/power", { control: { type: "string" }, value: { type: "integer" } }, ["control"]),
-  fn("get_active_window", "Active window"),
-  fn("clipboard_ops", "Clipboard", { operation: { type: "string" }, text: { type: "string" } }, ["operation"]),
-  fn("send_email", "Send email. Can optionally attach ONE local file (under 20MB) with attachment_path.", { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" }, attachment_path: { type: "string" } }, ["to", "subject", "body"]),
-  fn("read_emails", "Read emails"),
-  fn("request_new_tool", "Call ONLY when no existing tool can do what Aadi asked. Describe the missing ability in one sentence. Asks Aadi to have Claude Code build it.", { capability: { type: "string" } }, ["capability"]),
-  fn("save_preference", "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or tells you to remember something.", { rule: { type: "string" } }, ["rule"]),
-  fn("inspect_ui", "Your eyes: list a window's buttons/fields/controls with names and click coordinates. Inspect BEFORE clicking and re-inspect to verify results.", { window: { type: "string" }, filter: { type: "string" } }),
-  fn("click_element", "Click a control by its name from inspect_ui (always prefer this over control_mouse coordinates)", { name: { type: "string" }, window: { type: "string" }, control_type: { type: "string" }, index: { type: "integer" } }, ["name"]),
-  fn("control_mouse", "Raw mouse at x/y - last resort, prefer click_element", { operation: { type: "string" }, x: { type: "number" }, y: { type: "number" }, button: { type: "string" }, clicks: { type: "integer" }, amount: { type: "integer" }, origin_x: { type: "number" }, origin_y: { type: "number" } }, ["operation"]),
-  fn("control_keyboard", "Keyboard. ALWAYS pass window (title) when typing into an app - it focuses and verifies before typing", { operation: { type: "string" }, text: { type: "string" }, keys: { type: "array", items: { type: "string" } }, window: { type: "string" } }, ["operation"]),
-  fn("manage_windows", "Windows", { operation: { type: "string" }, title: { type: "string" }, x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }, ["operation"]),
-  fn("manage_processes", "Processes", { operation: { type: "string" }, name: { type: "string" }, pid: { type: "integer" } }, ["operation"]),
-  fn("system_info", "System info", { type: { type: "string" } }),
-  fn("media_control", "Media", { command: { type: "string" } }, ["command"]),
-  fn("notification", "Notify", { title: { type: "string" }, message: { type: "string" }, duration: { type: "integer" } }, ["title", "message"]),
-  fn("ocr_screen", "Read raw screen text WITH click coordinates (fallback eyes when inspect_ui shows nothing useful)", { x: { type: "integer" }, y: { type: "integer" }, width: { type: "integer" }, height: { type: "integer" } }),
-  fn("browser_control", "Browser", { operation: { type: "string" }, url: { type: "string" }, selector: { type: "string" }, text: { type: "string" }, script: { type: "string" }, direction: { type: "string" }, amount: { type: "integer" } }, ["operation"]),
-  fn("archive_ops", "Zip/unzip files", { operation: { type: "string" }, source: { type: "string" }, destination: { type: "string" } }, ["operation", "source"]),
-  fn("organize_folder", "Sort a folder's files into Images/Documents/Videos/etc subfolders", { path: { type: "string" } }),
-  fn("print_file", "Send a file to the default printer", { path: { type: "string" } }, ["path"]),
-  fn("notes_ops", "Persistent to-do/notes list: add, list, complete, delete", { operation: { type: "string" }, text: { type: "string" }, id: { type: "string" } }, ["operation"]),
-  fn("reminder_ops", "Set/list/cancel a reminder that fires as a notification later", { operation: { type: "string" }, message: { type: "string" }, minutes: { type: "number" }, seconds: { type: "number" }, id: { type: "string" } }, ["operation"]),
-  fn("find_duplicates", "Find (and optionally delete) duplicate files by content hash", { path: { type: "string" }, delete: { type: "boolean" }, min_size: { type: "integer" } }),
-  fn("download_clip", "Download a YouTube video into the editing clip library. Pass a plain description ('max verstappen 2023 british gp qualifying lap') or a URL; it finds the video, auto-sorts it into Aerospace/Cars/F1/Soccer/other, and saves it under Desktop\\Editing\\Clips. Use this whenever Aadi asks to download, save, or grab a video or clip. Never claim to open Pexels or any other site — this is the only way you download videos.", { query: { type: "string" } }, ["query"]),
-]
+// The one shared agent lives in bridge.py (agent.py) — desktop, Telegram, and
+// the phone UI are all thin doors into the exact same conversation. This
+// client holds no system prompt, no tool list, and no conversation state of
+// its own anymore; it just sends text and renders what comes back.
+const AGENT_CHAT_URL = `${BRIDGE_BASE}/api/agent/chat`
+const AGENT_STATUS_URL = `${BRIDGE_BASE}/api/agent/status`
+const AGENT_HISTORY_URL = `${BRIDGE_BASE}/api/agent/history`
+const AGENT_CLEAR_URL = `${BRIDGE_BASE}/api/agent/clear`
 
 // Inline Lucide-style icons (single stroke, currentColor) — sized via CSS. No
 // emoji as icons, one consistent icon family, per the design guidelines.
@@ -217,30 +146,16 @@ function App() {
   const [input, setInput] = useState('')
   const [isProcessing, setIsProcessing] = useState(false)
   const [toolStatus, setToolStatus] = useState('')
-  const [currentMode, setCurrentMode] = useState('general')
   const [theme, setTheme] = useState('dark')
   const [voiceEnabled, setVoiceEnabled] = useState(false) // TTS output only — Atlas can speak replies; there is no voice INPUT
   const [weather, setWeather] = useState(null) // { tempF, icon, label } | { error:true } | null (loading)
   const [suggPool] = useState(() => shuffled(SUGGESTION_POOL)) // fixed random order for this session
   const [suggStart, setSuggStart] = useState(0)                // window offset, advances on a timer
-  const [dynamicTools, setDynamicTools] = useState([])         // self-built plugin tools from atlas_tools/
-  const [pendingAction, setPendingAction] = useState(null)     // {type:'confirm',action,args,desc} | {type:'build',capability} awaiting Yes/No
-  const conversationRef = useRef([])   // single source of truth for AI history (never rendered)
+  const [pendingAction, setPendingAction] = useState(null)     // {type:'confirm',desc} | {type:'build',capability} — echoed straight from the server, no local approve/deny logic
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
   const audioRef = useRef(null)
-  const pendingCodingRef = useRef(false) // true while waiting for the project name after /coding
-  const pendingEditingRef = useRef(false) // true while waiting for the video description after /editing
-  const MAX_TOOL_DEPTH = 8    // agent-mode safety rail: max 8 tool-call steps per task
-  const AGENT_TIMEOUT_MS = 120000  // 2-minute wall clock, then report partial progress
-  const turnStartRef = useRef(0)   // set when a turn begins, for the timeout rail
-  // Token budget: history + tool blobs are resent on EVERY call (and every
-  // tool-loop iteration), so these caps are the main cost dial. FOCUS rule
-  // means old turns are context only — 8 turns is plenty.
-  const MAX_HISTORY_TURNS = 8
-  const TOOL_RESULT_STORE_CAP = 800
-  const TOOL_RESULT_SEND_CAP = 4000
   const abortRef = useRef(null)
   const escTimerRef = useRef(null)
 
@@ -304,8 +219,10 @@ function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // The bubble renders raw text, and Gemini leaks Markdown despite the
-  // plain-text rule — convert what slips through instead of showing * and **.
+  // The bubble renders raw text. Chat replies are already cleaned server-side
+  // (agent.py's clean_text), but proactive check-ins come from a separate
+  // Gemini call in proactive.py that isn't — keep this as a cheap, idempotent
+  // safety net for those rather than special-casing the two message sources.
   const stripMarkdown = (t) => String(t)
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/\*\*([^*\n]+)\*\*/g, '$1')
@@ -395,24 +312,6 @@ function App() {
     audio.play().catch(e => console.error('TTS failed:', e.message))
   }
 
-  // Tool outputs (search/scrape/file reads) can run several KB. The model already
-  // used the full content to answer this turn — shrink it before persisting so
-  // future turns don't keep resending the whole blob to the LLM.
-  const trimForStorage = (history) => history.map(msg =>
-    msg.role === 'tool' && typeof msg.content === 'string' && msg.content.length > TOOL_RESULT_STORE_CAP
-      ? { ...msg, content: msg.content.slice(0, TOOL_RESULT_STORE_CAP) + '... [truncated]' }
-      : msg
-  )
-
-  // Cap history length, then drop leading orphans: a naive slice can start the
-  // window on a tool result whose functionCall pair was cut off, which Gemini
-  // rejects with a 400. Always start on a real user message.
-  const sliceHistory = (history) => {
-    const sliced = history.slice(-MAX_HISTORY_TURNS * 2)
-    const firstUser = sliced.findIndex(m => m.role === 'user')
-    return firstUser <= 0 ? sliced : sliced.slice(firstUser)
-  }
-
   const callBridge = async (action, data) => {
     try {
       const res = await fetch(BRIDGE_URL, {
@@ -422,8 +321,6 @@ function App() {
         signal: abortRef.current?.signal,
       })
       const json = await res.json()
-      // Make failures unmistakable to the model — otherwise a bare "Access denied"
-      // string can read like a success and Atlas confirms work it never did.
       if (json.status === 'error') return `ERROR: ${json.message || json.output || 'action failed'}`
       return json.message || json.output || "Action completed."
     } catch (e) {
@@ -432,154 +329,61 @@ function App() {
     }
   }
 
-  // Self-built plugin tools (atlas_tools/) — fetched from the bridge so agent
-  // mode can call them like any built-in. Refreshed on mount and via /reload.
-  const loadDynamicTools = useCallback(async () => {
-    try {
-      const res = await fetch(`${BRIDGE_BASE}/api/tools`)
-      const json = await res.json()
-      setDynamicTools(Array.isArray(json.tools) ? json.tools : [])
-    } catch { /* bridge not up yet — ignore, they'll load on next /reload */ }
-  }, [])
-
-  useEffect(() => { loadDynamicTools() }, [loadDynamicTools])
-
-  // Destructive tool calls that must get Aadi's Yes/No here on the desktop
-  // before they run — mirrors the same rule on the Telegram side. Returns a
-  // human description if the call is destructive, else null.
-  const destructiveDesc = (name, args) => {
-    const a = args || {}
-    if (name === 'delete_file') return `delete "${a.path || '?'}" (to Recycle Bin)`
-    if (name === 'find_duplicates' && a.delete) return `delete duplicate files under "${a.path || '?'}"`
-    if (name === 'manage_processes' && ['kill', 'terminate', 'end'].includes(String(a.operation || '').toLowerCase())) return `kill process "${a.name || a.pid || '?'}"`
-    if (name === 'system_control' && ['shutdown', 'restart', 'sleep', 'empty_recycle_bin'].includes(String(a.control || '').toLowerCase())) return `run system power action: ${a.control}`
-    if (name === 'run_shell' && /\b(del|erase|rmdir|rd|remove-item|rm|format|diskpart)\b/i.test(String(a.command || ''))) return `run a shell command that deletes/formats: ${a.command}`
-    return null
-  }
-
-  const shouldUseToolsForText = (text) => {
-    const value = (text || "").trim().toLowerCase()
-    if (!value) return false
-    if (value.length <= 20 && /^(hi|hello|hey|yo|sup|what'?s up|hii+|hello (jarvis|atlas)|hey (jarvis|atlas))$/.test(value)) return false
-    if (/^(thanks|thank you|ok|okay|cool|nice|great|good morning|good night)$/.test(value)) return false
-    return true
-  }
-
-  const callLLM = async (requestBody) => {
-    const res = await fetch(LLM_URL, {
+  // The one call every real message goes through now — the agent (system
+  // prompt, tool list, tool-call loop, destructive-confirm/request-new-tool
+  // gating) all live server-side in agent.py. This client just sends text and
+  // renders whatever comes back.
+  const sendToAgent = async (text) => {
+    const res = await fetch(AGENT_CHAT_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
+      body: JSON.stringify({ text, channel: 'desktop' }),
       signal: abortRef.current?.signal,
     })
-    if (res.ok) return res.json()
-    const rawError = await res.text()
-    if (res.status === 429) throw new Error("Rate limited. Please wait a moment and try again.")
-    let detail = rawError
-    try { detail = JSON.parse(rawError).detail || rawError } catch {}
-    throw new Error(`Error ${res.status}: ${detail}`)
+    if (!res.ok) {
+      const rawError = await res.text()
+      if (res.status === 429) throw new Error("Rate limited. Please wait a moment and try again.")
+      let detail = rawError
+      try { detail = JSON.parse(rawError).detail || rawError } catch {}
+      throw new Error(`Error ${res.status}: ${detail}`)
+    }
+    const data = await res.json()
+    return { text: data.text || 'Done.', pending: data.pending || null }
   }
 
-  const processTurn = async (localHistory, depth = 0, useTools = true, prefsBlock = '') => {
-    // Out of tool budget (8 steps) OR out of time (2 min): make one last call
-    // *without* tools so the model reports what it accomplished so far, instead
-    // of a hardcoded error string.
-    const outOfTime = turnStartRef.current && (Date.now() - turnStartRef.current) > AGENT_TIMEOUT_MS
-    const outOfBudget = depth >= MAX_TOOL_DEPTH || outOfTime
-    if (depth > MAX_TOOL_DEPTH + 1) return { text: "Stopped: too many tool calls.", history: localHistory }
-
-    const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
-    const modeInstruction = MODE_INSTRUCTIONS[currentMode] || MODE_INSTRUCTIONS.general
-    const systemWithDate = `${PERSONALITY}\n\n${SYSTEM_INSTRUCTION.replace('__TODAY__', todayStr)}\n\nACTIVE MODE: ${currentMode.toUpperCase()}\n${modeInstruction}${prefsBlock ? `\n\n${prefsBlock}` : ''}`
-
-    const requestBody = {
-      system: systemWithDate,
-      messages: localHistory,
-      tools: [...openRouterTools, ...dynamicTools],
-      use_tools: useTools && !outOfBudget,
-      temperature: 0.2,
-      max_tokens: useTools ? 1024 : 512
+  // Live "Running X…" indicator while the agent works — the tool-call loop
+  // runs server-side now, so polling bridge's status is the only way to see
+  // progress mid-turn (mirrors what the phone UI already does).
+  useEffect(() => {
+    if (!isProcessing) return
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const res = await fetch(AGENT_STATUS_URL)
+        if (!res.ok || cancelled) return
+        const s = await res.json()
+        if (!cancelled) setToolStatus(s.busy ? (s.tool || '') : '')
+      } catch { /* transient — ignore, next tick retries */ }
     }
-    const data = await callLLM(requestBody)
-    const message = data.message
-    if (!message) throw new Error("No response from the model.")
-    const newHistory = [...localHistory, message]
+    poll()
+    const id = setInterval(poll, 1000)
+    return () => { cancelled = true; clearInterval(id) }
+  }, [isProcessing])
 
-    const toolCalls = message.tool_calls || []
-    if (toolCalls.length > 0) {
-      // Feature 4: model wants an ability it lacks — ask permission on desktop.
-      // Halt returns the PRE-call history (drops the orphaned tool-call turn so
-      // Gemini won't 400 on the next request); pendingAction drives the buttons.
-      const buildCall = toolCalls.find(c => c.function?.name === 'request_new_tool')
-      if (buildCall) {
-        let a = {}; try { a = JSON.parse(buildCall.function?.arguments || '{}') } catch { a = {} }
-        const cap = (a.capability || '').trim()
-        if (cap) {
-          setPendingAction({ type: 'build', capability: cap })
-          return { text: `I can't do that yet. Want me to have Claude Code build a tool for it?\n(${cap})`, history: localHistory, halt: true }
-        }
-      }
-      // Any destructive step pauses for a Yes/No confirm on the desktop.
-      for (const c of toolCalls) {
-        let a = {}; try { a = JSON.parse(c.function?.arguments || '{}') } catch { a = {} }
-        const desc = destructiveDesc(c.function?.name, a)
-        if (desc) {
-          setPendingAction({ type: 'confirm', action: c.function?.name, args: a, desc })
-          return { text: `Heads up — that would ${desc}. Want me to go ahead?`, history: localHistory, halt: true }
-        }
-      }
-      for (const call of toolCalls) {
-        const name = call.function?.name
-        let args = {}
-        try { args = JSON.parse(call.function?.arguments || '{}') } catch (e) { args = {} }
-        setToolStatus(name)
-        let toolResult
-        try { toolResult = await callBridge(name, args) }
-        catch (e) { toolResult = `Error executing ${name}: ${e.message}` }
-        // Cap even the live-turn copy — one oversized result (big scrape, huge
-        // file) gets resent on every remaining iteration of the tool loop.
-        let content = String(toolResult)
-        if (content.length > TOOL_RESULT_SEND_CAP) content = content.slice(0, TOOL_RESULT_SEND_CAP) + '... [truncated]'
-        newHistory.push({ role: 'tool', tool_call_id: call.id, name, content })
-      }
-      setToolStatus('')
-      return processTurn(newHistory, depth + 1, true, prefsBlock)
-    }
-
-    const textResponse = (message.content || "").trim() || "Done."
-    return { text: textResponse, history: newHistory }
-  }
-
-  // Aadi answered a pending Yes/No confirm (destructive step, or "build a new
-  // tool?"). Runs the action only on approval. This is the desktop side of the
-  // channel-aware permission rule.
-  const resolvePending = async (approved) => {
-    const pending = pendingAction
-    setPendingAction(null)
-    if (!pending) return
-    if (!approved) {
-      addMessage('ai', pending.type === 'build' ? "No worries, skipping that." : "Okay, skipped that — nothing changed.")
-      return
-    }
-    setIsProcessing(true)
-    try {
-      if (pending.type === 'build') {
-        addMessage('ai', "On it — hiring Claude Code to build that. Give me a minute or two...")
-        const r = await callBridge('build_tool', { capability: pending.capability })
-        await callBridge('reload_tools', {})
-        await loadDynamicTools()
-        addMessage('ai', String(r))
-      } else {
-        addMessage('ai', "Okay, doing it now.")
-        const r = await callBridge(pending.action, pending.args)
-        addMessage('ai', String(r))
-      }
-    } catch (e) {
-      addMessage('ai', "Error: " + e.message)
-    } finally {
-      setIsProcessing(false)
-    }
-  }
+  // Seed the message list from the shared conversation on launch, so opening
+  // the desktop app after texting Telegram/phone shows what already happened
+  // there — it's the same conversation, not a separate one.
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch(AGENT_HISTORY_URL)
+        if (!res.ok) return
+        const data = await res.json()
+        const seeded = (data.messages || []).map(m => ({ role: m.role, text: m.text }))
+        if (seeded.length) setMessages(seeded)
+      } catch { /* bridge not up yet — keep the default greeting */ }
+    })()
+  }, [])
 
   const handleSend = async (overrideText) => {
     const text = (overrideText ?? input).trim()
@@ -587,35 +391,19 @@ function App() {
     setInput('')
     if (inputRef.current) inputRef.current.style.height = 'auto'
 
-    // A confirm/build question is open — interpret a typed yes/no as the answer.
-    // Anything else clears the prompt and is handled as a fresh request.
-    if (pendingAction) {
-      if (/^(y|ya|yea|yeah|yep|yes|sure|ok|okay|do it|go|go ahead|confirm|yup|build it)\b/i.test(text)) {
-        addMessage('user', text); resolvePending(true); return
-      }
-      if (/^(n|no|nope|nah|don'?t|cancel|stop|skip|forget it|nevermind|never ?mind|leave it)\b/i.test(text)) {
-        addMessage('user', text); resolvePending(false); return
-      }
-      setPendingAction(null)
-    }
-
-    // Any slash command cancels a pending /coding or /editing prompt — it
-    // must not swallow the next message as a project name or video query.
-    if (text.startsWith('/')) {
-      if (pendingCodingRef.current) pendingCodingRef.current = false
-      if (pendingEditingRef.current) pendingEditingRef.current = false
-    }
+    // A confirm/build question is open — clear the local pill UI now. Whatever
+    // the user sends next (typed or via the pill) is just forwarded below; the
+    // SERVER, not this client, decides whether it resolves the question.
+    if (pendingAction) setPendingAction(null)
 
     if (text === '/clear') {
       genRef.current++
       abortRef.current?.abort()
       abortRef.current = null
-      pendingCodingRef.current = false
-      pendingEditingRef.current = false
-      conversationRef.current = []
       setMessages([{ role: 'ai', text: 'Your personal agent is operational. How can I help?' }])
       setIsProcessing(false)
       setToolStatus('')
+      fetch(AGENT_CLEAR_URL, { method: 'POST' }).catch(() => {})
       return
     }
 
@@ -643,72 +431,19 @@ function App() {
     if (text === '/reload') {
       addMessage('user', text)
       const r = await callBridge('reload_tools', {})
-      await loadDynamicTools()
       addMessage('ai', String(r))
-      return
-    }
-
-    if (text === '/coding') {
-      addMessage('user', text)
-      addMessage('ai', 'Which project do you want to code in?')
-      pendingCodingRef.current = true
-      return
-    }
-
-    if (pendingCodingRef.current) {
-      pendingCodingRef.current = false
-      addMessage('user', text)
-      // Backing out ("nevermind", "cancel", ...) must not create a project
-      // folder named after the refusal.
-      const isCancel = /^(nevermind|never ?mind|nvm|cancel|cancel that|no|nope|nah|no thanks|forget it|forget about it|stop|exit|quit|nothing|none|actually no|don'?t|leave it)[.! ]*$/i.test(text)
-      if (isCancel) {
-        addMessage('ai', 'Okay, no coding session.')
-        return
-      }
-      callBridge('open_coding_session', { project: text }).then(result => addMessage('ai', result))
-      return
-    }
-
-    if (text === '/editing') {
-      addMessage('user', text)
-      addMessage('ai', 'What video do you want to download?')
-      pendingEditingRef.current = true
-      return
-    }
-
-    if (pendingEditingRef.current) {
-      pendingEditingRef.current = false
-      addMessage('user', text)
-      // Same backing-out guard as /coding — don't search YouTube for "nevermind".
-      const isCancel = /^(nevermind|never ?mind|nvm|cancel|cancel that|no|nope|nah|no thanks|forget it|forget about it|stop|exit|quit|nothing|none|actually no|don'?t|leave it)[.! ]*$/i.test(text)
-      if (isCancel) {
-        addMessage('ai', 'Okay, no download.')
-        return
-      }
-      addMessage('ai', 'On it — searching and downloading, give me a moment...')
-      callBridge('download_clip', { query: text }).then(result => addMessage('ai', result))
       return
     }
 
     addMessage('user', text)
     setIsProcessing(true)
     const gen = genRef.current
-    turnStartRef.current = Date.now()   // start the 2-minute agent-mode clock
-    const rawHistory = [...conversationRef.current, { role: 'user', content: text }]
-    const updatedHistory = sliceHistory(rawHistory)
     abortRef.current = new AbortController()
     try {
-      // Pull saved preferences once per turn and fold them into the system prompt
-      // so learned overrides ("open the app, not the website") take effect.
-      let prefsBlock = ''
-      try {
-        const p = await callBridge('get_preferences', {})
-        if (typeof p === 'string' && p.startsWith('SAVED USER PREFERENCES')) prefsBlock = p
-      } catch (e) { if (e.name === 'AbortError') throw e }
-      const result = await processTurn(updatedHistory, 0, shouldUseToolsForText(text), prefsBlock)
+      const result = await sendToAgent(text)
       // Discard the result entirely if a /clear happened while we were waiting.
       if (genRef.current !== gen) return
-      conversationRef.current = sliceHistory(trimForStorage(result.history))
+      setPendingAction(result.pending)
       await addAiBubbles(result.text, gen)
       speakText(result.text)
     } catch (e) {
@@ -819,10 +554,10 @@ function App() {
               )}
               {pendingAction && !isProcessing && (
                 <div className="confirm-actions" style={{ display: 'flex', gap: '8px', margin: '4px 0 10px' }}>
-                  <button className="suggestion-chip" onClick={() => resolvePending(true)}>
+                  <button className="suggestion-chip" onClick={() => handleSend('yes')}>
                     <span>{pendingAction.type === 'build' ? 'Yes, build it' : 'Yes, go ahead'}</span>
                   </button>
-                  <button className="suggestion-chip" onClick={() => resolvePending(false)}>
+                  <button className="suggestion-chip" onClick={() => handleSend('no')}>
                     <span>No</span>
                   </button>
                 </div>

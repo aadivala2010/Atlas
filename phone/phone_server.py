@@ -1,15 +1,15 @@
 """
 Atlas Phone — control the laptop from a phone on the same Wi-Fi.
 
-Serves a mobile chat UI and runs the same LLM + tool loop as the desktop
-client, proxying to the bridge on 127.0.0.1:5000. The bridge itself stays
-loopback-only; this server is the ONLY thing listening on the LAN, and every
-API call requires the key from ATLAS_PHONE_KEY in the project .env.
+A thin door into the one shared agent (agent.py, served by bridge.py) — this
+process holds no conversation, no personality, no tool list, and makes no LLM
+calls of its own; it forwards chat text to bridge's /api/agent/chat and
+proxies bridge's live status. The bridge itself stays loopback-only; this
+server is the ONLY thing listening on the LAN, and every API call requires
+the key from ATLAS_PHONE_KEY in the project .env. `_display` is just this
+device's local rendering cache, seeded once from the shared transcript.
 """
-import json
-import re
 import socket
-import sys
 import threading
 import time
 from pathlib import Path
@@ -24,10 +24,6 @@ PHONE_DIR = Path(__file__).resolve().parent
 PROJECT = PHONE_DIR.parent
 BRIDGE = "http://127.0.0.1:5000"
 PORT = 5050
-
-# personality.py lives in the project root, one level up from phone/.
-sys.path.insert(0, str(PROJECT))
-from personality import PERSONALITY
 
 
 def _read_env(path):
@@ -45,125 +41,26 @@ def _read_env(path):
 
 PHONE_KEY = _read_env(PROJECT / ".env").get("ATLAS_PHONE_KEY", "")
 
-# ── Same brain as the desktop client (client/src/App.jsx) ─────────────────────
-SYSTEM_INSTRUCTION = """You are ATLAS, a desktop assistant for Aadi. You control the computer. Aadi is talking to you from his phone; the tools run on his laptop.
-
-Aadi's email address is aadivala2010@gmail.com — that is the account send_email sends from and read_emails reads. Never guess or invent an email address.
-
-/f <name> = open folder/file | /app <name> = app | /web <url> = website
-
-RULES: Do it (don't ask). Confirm success. When asked a question, answer with the actual information from the tool result — never reply with just "Done." No C:\\Windows/System32/Program Files. Plain text. Today: __TODAY__
-
-EMAIL: send_email needs a real subject AND body from Aadi. If he asks you to email someone without giving both a subject and body, do NOT call send_email and do NOT invent content — first ask him for the subject and body, then send exactly that.
-
-LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "from now on / whenever I say X do Y / remember to ...", call save_preference with one clear one-line rule, then confirm. Any SAVED USER PREFERENCES shown below OVERRIDE your defaults; when one applies, follow it SILENTLY — never tell Aadi you're using a saved preference, never quote it or cite an id. Just act as if it were your natural behavior.
-
-FOCUS: Only act on Aadi's latest message. Earlier messages are context only — never re-run or act on a past request. If a turn was interrupted, wait for him to ask again.
-
-COMPUTER USE: You cannot see the screen. Your eyes are inspect_ui (a window's buttons/fields with names and coordinates) and ocr_screen (raw screen text with coordinates). To work an app: open/focus it, inspect_ui, then click_element by name (preferred over control_mouse coordinates) or control_keyboard (always pass window when typing into an app). VERIFY: after any click/type/open, do one cheap check (inspect_ui, get_active_window, read the state you changed) proving it worked BEFORE telling Aadi it worked. Never claim unverified success; if something failed, say exactly what actually happened. MULTI-STEP: one step at a time, verify each step, finish the whole task before replying.
-
-find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
-
-system_control controls: screenshot, volume_up, volume_down, volume_mute, volume_set (value 0-100), brightness_set (value 0-100), lock, sleep, shutdown, restart, cancel_shutdown, empty_recycle_bin"""
-
-
-def fn(n, d, p=None, r=None):
-    return {"type": "function", "function": {"name": n, "description": d,
-            "parameters": {"type": "object", "properties": p or {}, "required": r or []}}}
-
-
-S = {"type": "string"}
-I = {"type": "integer"}
-N = {"type": "number"}
-TOOLS = [
-    fn("create_folder", "Create folder", {"path": S}, ["path"]),
-    fn("open_folder", "Open folder/file", {"name": S}, ["name"]),
-    fn("open_app", "Launch app", {"app": S}, ["app"]),
-    fn("open_web", "Open URL", {"url": S}, ["url"]),
-    fn("search_files", "Search files", {"pattern": S, "root": S}),
-    fn("read_file", "Read file", {"path": S}, ["path"]),
-    fn("edit_file", "Edit file", {"path": S, "find": S, "replace": S, "append": S}, ["path"]),
-    fn("manage_file", "Create/write file", {"path": S, "content": S}, ["path", "content"]),
-    fn("move_rename", "Move/copy", {"source": S, "destination": S, "operation": S}, ["source", "destination"]),
-    fn("delete_file", "Delete file", {"path": S}, ["path"]),
-    fn("list_directory", "List folder", {"path": S}),
-    fn("search_web", "Web search", {"query": S}, ["query"]),
-    fn("scrape_url", "Fetch URL", {"url": S}, ["url"]),
-    fn("run_shell", "Shell cmd", {"command": S}, ["command"]),
-    fn("system_control", "Screenshot/volume/brightness/power", {"control": S, "value": I}, ["control"]),
-    fn("get_active_window", "Active window"),
-    fn("clipboard_ops", "Clipboard", {"operation": S, "text": S}, ["operation"]),
-    fn("send_email", "Send email", {"to": S, "subject": S, "body": S}, ["to", "subject", "body"]),
-    fn("read_emails", "Read emails"),
-    fn("save_preference", "Permanently remember a correction or standing rule from Aadi (e.g. 'when Aadi says open Claude, open the app not the website'). Use whenever he corrects you or tells you to remember something.", {"rule": S}, ["rule"]),
-    fn("inspect_ui", "Your eyes: list a window's buttons/fields/controls with names and click coordinates. Inspect BEFORE clicking and re-inspect to verify results.",
-       {"window": S, "filter": S}),
-    fn("click_element", "Click a control by its name from inspect_ui (always prefer this over control_mouse coordinates)",
-       {"name": S, "window": S, "control_type": S, "index": I}, ["name"]),
-    fn("control_mouse", "Raw mouse at x/y - last resort, prefer click_element", {"operation": S, "x": N, "y": N, "button": S, "clicks": I,
-       "amount": I, "origin_x": N, "origin_y": N}, ["operation"]),
-    fn("control_keyboard", "Keyboard. ALWAYS pass window (title) when typing into an app - it focuses and verifies before typing", {"operation": S, "text": S,
-       "keys": {"type": "array", "items": S}, "window": S}, ["operation"]),
-    fn("manage_windows", "Windows", {"operation": S, "title": S, "x": I, "y": I,
-       "width": I, "height": I}, ["operation"]),
-    fn("manage_processes", "Processes", {"operation": S, "name": S, "pid": I}, ["operation"]),
-    fn("system_info", "System info", {"type": S}),
-    fn("media_control", "Media", {"command": S}, ["command"]),
-    fn("notification", "Notify", {"title": S, "message": S, "duration": I}, ["title", "message"]),
-    fn("ocr_screen", "Read raw screen text WITH click coordinates (fallback eyes when inspect_ui shows nothing useful)", {"x": I, "y": I, "width": I, "height": I}),
-    fn("browser_control", "Browser", {"operation": S, "url": S, "selector": S, "text": S,
-       "script": S, "direction": S, "amount": I}, ["operation"]),
-    fn("archive_ops", "Zip/unzip files", {"operation": S, "source": S, "destination": S}, ["operation", "source"]),
-    fn("organize_folder", "Sort a folder's files into Images/Documents/Videos/etc subfolders", {"path": S}),
-    fn("print_file", "Send a file to the default printer", {"path": S}, ["path"]),
-    fn("notes_ops", "Persistent to-do/notes list: add, list, complete, delete",
-       {"operation": S, "text": S, "id": S}, ["operation"]),
-    fn("reminder_ops", "Set/list/cancel a reminder that fires as a notification later",
-       {"operation": S, "message": S, "minutes": N, "seconds": N, "id": S}, ["operation"]),
-    fn("find_duplicates", "Find (and optionally delete) duplicate files by content hash",
-       {"path": S, "delete": {"type": "boolean"}, "min_size": I}),
-]
-
-MAX_TOOL_DEPTH = 12  # room for see-act-VERIFY cycles (~5 verified steps)
-# Token budget: history + tool blobs are resent on EVERY call, so these caps
-# are the main cost dial. Old turns are context only (FOCUS rule).
-MAX_HISTORY_MSGS = 16
-TOOL_RESULT_STORE_CAP = 800
-TOOL_RESULT_SEND_CAP = 4000
-
-_history = []          # OpenAI-style messages for the LLM (single user)
-_display = []          # what the phone UI renders: {role: user|ai, text}
-_busy = threading.Lock()
-_status = {"busy": False, "tool": ""}   # live progress the UI polls while waiting
-_pending_coding = {"pending": False}    # asked "which project?" after a bare /coding
-
-_CANCEL_RE = re.compile(r"(nevermind|never ?mind|nvm|cancel|no|nope|nah|stop|forget it|nothing)[.! ]*$", re.IGNORECASE)
+_display = []          # what this phone renders: {role: user|ai, text, ts}
+_busy = threading.Lock()  # rejects a second overlapping send from THIS device fast
 
 
 def handle_command(text):
     """Local /_ commands, same as desktop and Telegram. Returns the reply, or
-    None to send the message to the LLM instead."""
+    None to send the message to the agent instead."""
     stripped = text.strip()
-    if _pending_coding["pending"] and not stripped.startswith(("/", "_")):
-        _pending_coding["pending"] = False
-        if _CANCEL_RE.fullmatch(stripped):
-            return "Okay, no coding session."
-        return call_bridge("open_coding_session", {"project": stripped})
     if not stripped.startswith(("/", "_")):
         return None
-    _pending_coding["pending"] = False
     parts = stripped[1:].split(None, 1)
     cmd = (parts[0] if parts else "").lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
-    if cmd == "coding":
-        if not arg:
-            _pending_coding["pending"] = True
-            return "Which project do you want to code in?"
-        return call_bridge("open_coding_session", {"project": arg})
     if cmd == "clear":
-        _history.clear()
+        try:
+            requests.post(f"{BRIDGE}/api/agent/clear", timeout=10)
+        except Exception:
+            pass
         _display.clear()
-        return "Context cleared. Fresh start."
+        return "Context cleared — the shared conversation is reset everywhere."
     if cmd in ("f", "app", "web"):
         if not arg:
             return f"Usage: /{cmd} <name>"
@@ -171,19 +68,8 @@ def handle_command(text):
         key = {"f": "name", "app": "app", "web": "url"}[cmd]
         return call_bridge(action, {key: arg})
     if stripped.startswith("_"):
-        return f"Unknown command _{cmd}. Available: /coding <project>, /f <file/folder>, /app <name>, /web <site>, /clear"
-    return None  # unknown /commands fall through to the LLM, like the desktop
-
-
-def should_use_tools(text):
-    value = (text or "").strip().lower()
-    if not value:
-        return False
-    if len(value) <= 20 and re.fullmatch(r"(hi|hello|hey|yo|sup|what'?s up|hii+|hello (jarvis|atlas)|hey (jarvis|atlas))", value):
-        return False
-    if re.fullmatch(r"(thanks|thank you|ok|okay|cool|nice|great|good morning|good night)", value):
-        return False
-    return True
+        return f"Unknown command _{cmd}. Available: /f <file/folder>, /app <name>, /web <site>, /clear"
+    return None  # unknown /commands fall through to the agent, like the desktop
 
 
 def call_bridge(action, data):
@@ -197,75 +83,20 @@ def call_bridge(action, data):
     return j.get("message") or j.get("output") or "Action completed."
 
 
-def call_llm(body):
-    r = requests.post(f"{BRIDGE}/api/llm", json=body, timeout=120)
-    if r.ok:
-        return r.json()
+def call_agent_chat(text):
+    # The agent's own wall-clock budget is 120s, but a single in-flight tool
+    # call (e.g. a video download) isn't cut off mid-flight — give headroom.
+    r = requests.post(f"{BRIDGE}/api/agent/chat", json={"text": text, "channel": "phone"}, timeout=300)
+    r.raise_for_status()
+    return r.json()
+
+
+def call_agent_status():
     try:
-        detail = r.json().get("detail", r.text)
+        r = requests.get(f"{BRIDGE}/api/agent/status", timeout=5)
+        return r.json()
     except Exception:
-        detail = r.text
-    raise RuntimeError(f"LLM error {r.status_code}: {str(detail)[:300]}")
-
-
-def trim_for_storage(history):
-    out = []
-    for m in history:
-        c = m.get("content")
-        if m.get("role") == "tool" and isinstance(c, str) and len(c) > TOOL_RESULT_STORE_CAP:
-            m = {**m, "content": c[:TOOL_RESULT_STORE_CAP] + "... [truncated]"}
-        out.append(m)
-    return out
-
-
-def slice_history(history):
-    sliced = history[-MAX_HISTORY_MSGS:]
-    first_user = next((i for i, m in enumerate(sliced) if m.get("role") == "user"), -1)
-    return sliced if first_user <= 0 else sliced[first_user:]
-
-
-def process_turn(history, depth, use_tools, tools_used):
-    out_of_budget = depth >= MAX_TOOL_DEPTH
-    if depth > MAX_TOOL_DEPTH + 1:
-        return "Stopped: too many tool calls.", history
-    today = time.strftime("%A, %B %d, %Y")
-    system_text = PERSONALITY + "\n\n" + SYSTEM_INSTRUCTION.replace("__TODAY__", today) + "\n\nACTIVE MODE: GENERAL\nBe concise and helpful."
-    if use_tools:
-        prefs_block = call_bridge("get_preferences", {})
-        if prefs_block.startswith("SAVED USER PREFERENCES"):
-            system_text += "\n\n" + prefs_block
-    body = {
-        "system": system_text,
-        "messages": history,
-        "tools": TOOLS,
-        "use_tools": use_tools and not out_of_budget,
-        "temperature": 0.2,
-        "max_tokens": 1024 if use_tools else 512,
-    }
-    msg = call_llm(body)["message"]
-    new_history = history + [msg]
-    calls = msg.get("tool_calls") or []
-    if calls:
-        for c in calls:
-            name = c.get("function", {}).get("name", "")
-            raw = c.get("function", {}).get("arguments") or "{}"
-            try:
-                args = json.loads(raw) if isinstance(raw, str) else raw
-            except Exception:
-                args = {}
-            tools_used.append(name)
-            _status["tool"] = name
-            try:
-                result = call_bridge(name, args)
-            except Exception as e:
-                result = f"Error executing {name}: {e}"
-            content = str(result)
-            if len(content) > TOOL_RESULT_SEND_CAP:
-                content = content[:TOOL_RESULT_SEND_CAP] + "... [truncated]"
-            new_history.append({"role": "tool", "tool_call_id": c.get("id", ""), "name": name, "content": content})
-        return process_turn(new_history, depth + 1, True, tools_used)
-    text = (msg.get("content") or "").strip() or "Done."
-    return text, new_history
+        return {"busy": False, "tool": ""}
 
 
 # ── HTTP layer ────────────────────────────────────────────────────────────────
@@ -311,7 +142,7 @@ def manifest():
 @app.get("/api/status")
 def status(request: Request):
     err = check_key(request)
-    return err or _status
+    return err or call_agent_status()
 
 
 @app.get("/api/ping")
@@ -323,7 +154,18 @@ def ping(request: Request):
 @app.get("/api/history")
 def history(request: Request):
     err = check_key(request)
-    return err or {"messages": _display}
+    if err:
+        return err
+    # Seed once from the shared transcript, so opening the phone after texting
+    # from elsewhere shows what already happened there.
+    if not _display:
+        try:
+            r = requests.get(f"{BRIDGE}/api/agent/history", timeout=5)
+            for t in r.json().get("messages", []):
+                _display.append({"role": t["role"], "text": t["text"], "ts": t.get("ts", 0)})
+        except Exception:
+            pass
+    return {"messages": _display}
 
 
 @app.post("/api/clear")
@@ -331,7 +173,10 @@ def clear(request: Request):
     err = check_key(request)
     if err:
         return err
-    _history.clear()
+    try:
+        requests.post(f"{BRIDGE}/api/agent/clear", timeout=10)
+    except Exception:
+        pass
     _display.clear()
     return {"ok": True}
 
@@ -351,24 +196,21 @@ def chat(req: ChatReq, request: Request):
     if not _busy.acquire(blocking=False):
         return JSONResponse(status_code=409, content={"detail": "Atlas is still working on the previous message."})
     try:
-        _status.update(busy=True, tool="")
         _display.append({"role": "user", "text": text, "ts": int(time.time() * 1000)})
         cmd_reply = handle_command(text)
         if cmd_reply is not None:
             _display.append({"role": "ai", "text": cmd_reply, "ts": int(time.time() * 1000)})
             return {"text": cmd_reply, "tools": []}
-        turn = slice_history(_history + [{"role": "user", "content": text}])
-        tools_used = []
         try:
-            answer, new_history = process_turn(turn, 0, should_use_tools(text), tools_used)
+            data = call_agent_chat(text)
+            answer = data.get("text") or "Done."
+            tools_used = data.get("tools_used") or []
         except Exception as e:
             answer = f"Error: {e}"
-            new_history = turn
-        _history[:] = slice_history(trim_for_storage(new_history))
+            tools_used = []
         _display.append({"role": "ai", "text": answer, "ts": int(time.time() * 1000)})
         return {"text": answer, "tools": tools_used}
     finally:
-        _status.update(busy=False, tool="")
         _busy.release()
 
 

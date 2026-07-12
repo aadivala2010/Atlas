@@ -747,7 +747,7 @@ async def _dispatch_action(req: CommandRequest):
                 listing += f"\n... and {len(files) - 300} more entries"
             return {"status": "success", "output": "Contents:\n" + listing}
 
-        # ── 1b. DOWNLOAD CLIP (/editing) ─────────────────────────────────────
+        # ── 1b. DOWNLOAD CLIP ─────────────────────────────────────────────────
         elif action == "download_clip":
             import editing
             # yt-dlp download blocks for seconds — keep the event loop free.
@@ -1397,7 +1397,7 @@ async def _dispatch_action(req: CommandRequest):
                 return {"status": "error", "message": f"Exit code {result.returncode}: {out or '(no output)'}"}
             return {"status": "success", "output": out or "(no output)"}
 
-        # ── 8b. OPEN CODING SESSION (/coding command) ───────────────────────────
+        # ── 8b. OPEN CODING SESSION ───────────────────────────────────────────
         elif action == "open_coding_session":
             project = data.get("project", "").strip()
             if not project:
@@ -1414,6 +1414,31 @@ async def _dispatch_action(req: CommandRequest):
             )
             verb = f"Created {project} (git init) and opened" if created else f"Opened {project} in"
             return {"status": "success", "message": f"{verb} a new Claude Code session."}
+
+        # ── 8c. OPEN EDITING SESSION (video-editing workspace) ──────────────────
+        elif action == "open_editing_session":
+            opened = []
+            capcut_path = os.path.join(USER_ROOT, r"AppData\Local\CapCut\Apps\CapCut.exe")
+            if os.path.isfile(capcut_path):
+                subprocess.Popen([capcut_path])
+                opened.append("CapCut")
+            cache_dir = os.path.join(USER_ROOT, r"AppData\Local\CapCut\User Data\Cache\MotionBlurCache")
+            if os.path.isdir(cache_dir):
+                subprocess.Popen(['explorer', cache_dir])
+                opened.append("clip cache folder")
+            webbrowser.open("https://www.tiktok.com")
+            webbrowser.open("https://www.youtube.com")
+            opened += ["TikTok", "YouTube"]
+            return {"status": "success", "message": f"Opened editing workspace: {', '.join(opened)}. Ask Aadi if he needs any clips downloaded first."}
+
+        # ── 8d. OPEN STUDYING SESSION ─────────────────────────────────────────
+        elif action == "open_studying_session":
+            edu_dir = os.path.join(USER_ROOT, r"Desktop\Productivity\Education")
+            os.makedirs(edu_dir, exist_ok=True)
+            subprocess.Popen(['explorer', edu_dir])
+            webbrowser.open("https://schoology.conestogavalley.org/")
+            webbrowser.open("https://docs.google.com/")
+            return {"status": "success", "message": "Opened studying workspace: Education folder, Schoology, and Google Docs."}
 
         # ── 9. SEND EMAIL ────────────────────────────────────────────────────
         elif action == "send_email":
@@ -1610,9 +1635,11 @@ async def _dispatch_action(req: CommandRequest):
                 _save_notes(notes)
                 return {"status": "success", "message": f"Added note [{note['id']}]: {text}"}
             elif op == "list":
-                if not notes:
-                    return {"status": "success", "output": "No notes."}
-                lines = [f"[{n['id']}] {'x' if n['done'] else ' '} {n['text']}" for n in notes]
+                include_done = bool(data.get("include_done", False))
+                visible = notes if include_done else [n for n in notes if not n["done"]]
+                if not visible:
+                    return {"status": "success", "output": "No pending notes." if not include_done else "No notes."}
+                lines = [f"[{n['id']}] {'(done) ' if n['done'] else ''}{n['text']}" for n in visible]
                 return {"status": "success", "output": "\n".join(lines)}
             elif op == "complete":
                 note_id = data.get("id", "")
@@ -2299,6 +2326,46 @@ async def _dispatch_action(req: CommandRequest):
     except Exception as e:
         print(f"[ERROR] {e}")
         return {"status": "error", "message": str(e)}
+
+# ── The one shared agent ────────────────────────────────────────────────────
+# agent.py owns the conversation/personality/tool-loop; desktop, Telegram, and
+# the phone UI are all thin relays into it (see agent.py's module docstring).
+# Wired here — after _dispatch_action/_call_gemini_blocking/the openai<->gemini
+# converters are all defined — via dependency injection instead of agent.py
+# importing bridge.py directly, which would be circular.
+import agent
+
+async def _agent_dispatch(action: str, data: dict) -> dict:
+    return await _dispatch_action(CommandRequest(action=action, data=data))
+
+agent.configure(
+    dispatch=_agent_dispatch,
+    list_dynamic_tools=tool_plugins.specs_openai,
+    call_gemini=_call_gemini_blocking,
+    msgs_to_gemini=_openai_msgs_to_gemini,
+    tools_to_gemini=_openai_tools_to_gemini,
+)
+
+class AgentChatRequest(BaseModel):
+    text: str
+    channel: str = "desktop"
+
+@app.post("/api/agent/chat")
+async def agent_chat(req: AgentChatRequest):
+    return await agent.handle_message(req.text, req.channel)
+
+@app.get("/api/agent/status")
+async def agent_status():
+    return agent.get_status()
+
+@app.get("/api/agent/history")
+async def agent_history():
+    return {"messages": agent.get_transcript()}
+
+@app.post("/api/agent/clear")
+async def agent_clear():
+    await agent.clear_history()
+    return {"ok": True}
 
 if __name__ == "__main__":
     import uvicorn
