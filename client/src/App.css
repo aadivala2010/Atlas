@@ -110,7 +110,7 @@ html, body, #root {
   top: 0;
   left: 0;
   right: 0;
-  height: 72px;
+  height: 44px;
   z-index: 2;
   pointer-events: none;
   backdrop-filter: blur(6px);
@@ -223,8 +223,8 @@ html, body, #root {
   min-height: 0;
   /* Fade content out toward the top edge — no hard clip line where a
      scrolled bubble meets the container boundary. */
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.4) 28px, black 64px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.4) 28px, black 64px);
+  mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.4) 16px, black 38px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.4) 16px, black 38px);
 }
 
 #messages { -ms-overflow-style: none; scrollbar-width: none; }
