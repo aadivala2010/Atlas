@@ -8,7 +8,6 @@ import './App.css'
 const WALLPAPERS = [
   'majestic-waterfall-in-mountains-wallpaperwaifu-com.mp4',
   'mount-fujiyama.1920x1080.mp4',
-  'mountain-lake-sunset-moewalls-com.mp4',
   'singularity-cosmic-vortex-moewalls-com.mp4',
 ]
 
@@ -156,6 +155,8 @@ function App() {
   const [toolStatus, setToolStatus] = useState('')
   const [theme, setTheme] = useState('dark')
   const [wallpaper, setWallpaper] = useState(0)
+  const [bgBright, setBgBright] = useState(false) // sampled video luminance — drives adaptive chrome contrast
+  const videoRef = useRef(null)
   const [voiceEnabled, setVoiceEnabled] = useState(false) // TTS output only — Atlas can speak replies; there is no voice INPUT
   const [weather, setWeather] = useState(null) // { tempF, icon, label } | { error:true } | null (loading)
   const [suggPool] = useState(() => shuffled(SUGGESTION_POOL)) // fixed random order for this session
@@ -174,6 +175,30 @@ function App() {
 
   useEffect(() => {
     inputRef.current?.focus()
+  }, [])
+
+  // Wallpaper videos vary wildly in brightness — sample a downscaled frame
+  // every 800ms and flip the header/chip/text contrast so it never washes
+  // out against a bright sky or disappears into a dark scene. Hysteresis
+  // (160 up / 130 down) avoids flicker right at the threshold.
+  useEffect(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 16
+    canvas.height = 9
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    const id = setInterval(() => {
+      const v = videoRef.current
+      if (!v || v.readyState < 2) return
+      try {
+        ctx.drawImage(v, 0, 0, 16, 9)
+        const { data } = ctx.getImageData(0, 0, 16, 9)
+        let sum = 0
+        for (let i = 0; i < data.length; i += 4) sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]
+        const avg = sum / (data.length / 4)
+        setBgBright(prev => avg > (prev ? 130 : 160))
+      } catch { /* frame not ready yet */ }
+    }, 800)
+    return () => clearInterval(id)
   }, [])
 
   // Weather for the top-right widget. Refreshes every 15 min; failures degrade
@@ -495,6 +520,7 @@ function App() {
     <div className="app-shell">
       <div className="bg-layer">
         <video
+          ref={videoRef}
           key={wallpaper}
           className="bg-video"
           src={`${import.meta.env.BASE_URL}live-bg/${WALLPAPERS[wallpaper]}`}
@@ -502,7 +528,7 @@ function App() {
         />
       </div>
 
-      <div className="ui-layer" data-theme={theme}>
+      <div className="ui-layer" data-theme={theme} data-adaptive={bgBright ? 'bright' : 'dim'}>
         <header id="app-header">
           <div className="brand">
             <img className="brand-mark" src={atlasLogo} alt="Atlas" />

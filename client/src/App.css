@@ -25,6 +25,21 @@
   --t3: rgba(100,100,100,.5);
 }
 
+/* Adaptive text contrast — driven by sampled wallpaper-video brightness
+   (data-adaptive), independent of the light/dark theme toggle above. Wins
+   over the theme's t1/t2/t3 (defined later in source order) so chrome text
+   stays readable no matter how bright or dark the current video is. */
+.ui-layer[data-adaptive="bright"] {
+  --t1: rgba(20,24,32,.95);
+  --t2: rgba(40,48,60,.75);
+  --t3: rgba(60,70,85,.55);
+}
+.ui-layer[data-adaptive="dim"] {
+  --t1: rgba(210,230,255,.92);
+  --t2: rgba(160,190,230,.6);
+  --t3: rgba(120,155,200,.35);
+}
+
 :root[data-theme="green"] {
   --a: #276749; --a-mid: #2f855a; --a-light: #48bb78;
   --a-dim: rgba(47,133,90,.25); --a-soft: rgba(47,133,90,.09);
@@ -155,7 +170,16 @@ html, body, #root {
   font-weight: 600;
   letter-spacing: .32em;
   color: var(--t1);
+  transition: color .3s, text-shadow .3s;
 }
+
+/* The brand mark and per-message labels sit directly on the video with no
+   background pill — a matching soft shadow keeps them legible even where the
+   adaptive fg color is close to a local bright/dark patch in the footage. */
+.ui-layer[data-adaptive="bright"] .brand-name,
+.ui-layer[data-adaptive="bright"] .msg-who { text-shadow: 0 1px 3px rgba(255,255,255,.5); }
+.ui-layer[data-adaptive="dim"] .brand-name,
+.ui-layer[data-adaptive="dim"] .msg-who { text-shadow: 0 1px 3px rgba(0,0,0,.5); }
 
 /* The two controls are centered on the SCREEN, independent of the logo. */
 .header-controls {
@@ -191,8 +215,15 @@ html, body, #root {
   box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 0 0 1px var(--a-dim), 0 2px 18px var(--a-dim);
 }
 
-.ui-layer[data-theme="light"] .ctl-btn { background: rgba(255,255,255,.4); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.08); }
-.ui-layer[data-theme="light"] .ctl-btn:hover { color: #1f2937; background: rgba(255,255,255,.55); }
+.ui-layer[data-theme="light"] .ctl-btn,
+.ui-layer[data-adaptive="bright"] .ctl-btn { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.12); }
+.ui-layer[data-theme="light"] .ctl-btn:hover,
+.ui-layer[data-adaptive="bright"] .ctl-btn:hover { color: #1f2937; background: rgba(255,255,255,.6); }
+
+/* Actual video brightness wins over the manual theme — force the dark-chrome
+   look back when the wallpaper is dark even if the app theme is "light". */
+.ui-layer[data-adaptive="dim"] .ctl-btn { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3); }
+.ui-layer[data-adaptive="dim"] .ctl-btn:hover { color: var(--t1); background: rgba(255,255,255,.12); }
 
 /* ─── WEATHER WIDGET (top-right; sized to match the 2-button cluster:
    height = one button (38px), width = both buttons + gap (86px)) ─── */
@@ -221,7 +252,9 @@ html, body, #root {
   letter-spacing: .01em;
   text-align: center;
 }
-.ui-layer[data-theme="light"] .wx-widget { background: rgba(255,255,255,.4); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.08); }
+.ui-layer[data-theme="light"] .wx-widget,
+.ui-layer[data-adaptive="bright"] .wx-widget { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.12); }
+.ui-layer[data-adaptive="dim"] .wx-widget { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3); }
 
 #messages {
   flex: 1;
@@ -314,11 +347,18 @@ html, body, #root {
 .ui-layer[data-theme="light"] .msg-link { color: #1a63d6; }
 .ui-layer[data-theme="light"] .msg-link:hover { color: #0d47a1; }
 
-.ui-layer[data-theme="light"] .msg.ai .msg-bubble {
-  background: rgba(255,255,255,.45);
+.ui-layer[data-theme="light"] .msg.ai .msg-bubble,
+.ui-layer[data-adaptive="bright"] .msg.ai .msg-bubble {
+  background: rgba(255,255,255,.5);
   border: 1px solid rgba(255,255,255,.6);
   color: var(--t1);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 2px 12px rgba(0,0,0,.08);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 2px 12px rgba(0,0,0,.1);
+}
+.ui-layer[data-adaptive="dim"] .msg.ai .msg-bubble {
+  background: rgba(255,255,255,.06);
+  border: 1px solid rgba(255,255,255,.12);
+  color: var(--t1);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 4px 20px rgba(0,0,0,.35);
 }
 
 .msg.user .msg-bubble {
@@ -487,8 +527,12 @@ html, body, #root {
 }
 .suggestion-chip:focus-visible { outline: none; border-color: var(--a-mid); box-shadow: 0 0 0 3px var(--a-soft); }
 
-.ui-layer[data-theme="light"] .suggestion-chip { background: rgba(255,255,255,.35); border-color: rgba(255,255,255,.6); box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 2px 12px rgba(0,0,0,.06); }
-.ui-layer[data-theme="light"] .suggestion-chip:hover { color: #1f2937; background: rgba(255,255,255,.5); }
+.ui-layer[data-theme="light"] .suggestion-chip,
+.ui-layer[data-adaptive="bright"] .suggestion-chip { background: rgba(255,255,255,.4); border-color: rgba(255,255,255,.6); box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 2px 12px rgba(0,0,0,.08); }
+.ui-layer[data-theme="light"] .suggestion-chip:hover,
+.ui-layer[data-adaptive="bright"] .suggestion-chip:hover { color: #1f2937; background: rgba(255,255,255,.55); }
+.ui-layer[data-adaptive="dim"] .suggestion-chip { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.13); box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 2px 12px rgba(0,0,0,.25); }
+.ui-layer[data-adaptive="dim"] .suggestion-chip:hover { color: var(--t1); background: rgba(var(--o-mid), .14); }
 
 /* Honor reduced-motion: keep the UI still for users who ask for it (canvas
    background is unaffected — this only tames CSS transitions/animations). */
