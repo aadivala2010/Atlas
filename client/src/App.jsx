@@ -1,8 +1,16 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import Grainient from './components/Grainient/Grainient'
 import { SplineScene } from './components/ui/splite'
 import atlasLogo from './assets/atlas-logo.png'
 import './App.css'
+
+// Live-video wallpapers, toggled with /1../4 — files live in client/public/live-bg
+// so they build into dist/ the same way for dev server and packaged Electron app.
+const WALLPAPERS = [
+  'majestic-waterfall-in-mountains-wallpaperwaifu-com.mp4',
+  'mount-fujiyama.1920x1080.mp4',
+  'mountain-lake-sunset-moewalls-com.mp4',
+  'singularity-cosmic-vortex-moewalls-com.mp4',
+]
 
 // 127.0.0.1, not localhost: localhost resolves to ::1 first on this machine and
 // stalls ~2s per request before falling back to IPv4 — every bridge call paid it.
@@ -147,6 +155,7 @@ function App() {
   const [isProcessing, setIsProcessing] = useState(false)
   const [toolStatus, setToolStatus] = useState('')
   const [theme, setTheme] = useState('dark')
+  const [wallpaper, setWallpaper] = useState(0)
   const [voiceEnabled, setVoiceEnabled] = useState(false) // TTS output only — Atlas can speak replies; there is no voice INPUT
   const [weather, setWeather] = useState(null) // { tempF, icon, label } | { error:true } | null (loading)
   const [suggPool] = useState(() => shuffled(SUGGESTION_POOL)) // fixed random order for this session
@@ -417,6 +426,13 @@ function App() {
       return
     }
 
+    const wallpaperMatch = /^\/([1-9]\d*)$/.exec(text)
+    if (wallpaperMatch) {
+      const i = Number(wallpaperMatch[1]) - 1
+      if (i < WALLPAPERS.length) setWallpaper(i)
+      return
+    }
+
     if (text === '/voice') {
       setVoiceEnabled(true)
       return
@@ -478,16 +494,11 @@ function App() {
   return (
     <div className="app-shell">
       <div className="bg-layer">
-        <Grainient
-          color1={theme === 'light' ? '#ffffff' : '#000000'}
-          color2="#3B82F6"
-          color3={theme === 'light' ? '#06B6D4' : '#A855F7'}
-          timeSpeed={0.25} colorBalance={0} warpStrength={1}
-          warpFrequency={5} warpSpeed={2} warpAmplitude={50}
-          blendAngle={0} blendSoftness={0.05} rotationAmount={500}
-          noiseScale={2} grainAmount={0.1} grainScale={2}
-          grainAnimated={false} contrast={1.5} gamma={1}
-          saturation={1} centerX={0} centerY={-0.02} zoom={0.9}
+        <video
+          key={wallpaper}
+          className="bg-video"
+          src={`${import.meta.env.BASE_URL}live-bg/${WALLPAPERS[wallpaper]}`}
+          autoPlay loop muted playsInline
         />
       </div>
 
