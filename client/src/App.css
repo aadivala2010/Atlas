@@ -103,20 +103,22 @@ html, body, #root {
   animation: appFadeIn 0.7s ease both;
 }
 
-/* Soft blur where scrolled messages get cut off at the top edge */
+/* Soft blur where scrolled messages get cut off at the top edge —
+   confined to the padding gap above the first message so live text
+   (e.g. the "agent operational" greeting) never sits under it. */
 #chat-column::before {
   content: '';
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  height: 44px;
+  height: 16px;
   z-index: 2;
   pointer-events: none;
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
-  mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.6) 40%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.6) 40%, transparent 100%);
+  mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.5) 55%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.5) 55%, transparent 100%);
 }
 
 /* ─── HEADER (full-width top bar) ─── */
@@ -163,25 +165,28 @@ html, body, #root {
 .ctl-btn {
   width: 38px; height: 38px;
   display: grid; place-items: center;
-  background: rgba(0,0,0,.35);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: rgba(255,255,255,.07);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 12px;
   color: var(--t2);
   cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3);
   transition: color .18s, border-color .18s, background .18s, box-shadow .18s, transform .15s var(--e2);
 }
 .ctl-btn svg { width: 18px; height: 18px; }
-.ctl-btn:hover { color: var(--t1); border-color: var(--border-mid); transform: translateY(-1px); }
+.ctl-btn:hover { color: var(--t1); border-color: rgba(255,255,255,.26); background: rgba(255,255,255,.12); transform: translateY(-1px) scale(1.04); }
 .ctl-btn:focus-visible { outline: none; border-color: var(--a-mid); box-shadow: 0 0 0 3px var(--a-soft); }
 .ctl-btn.active {
   color: var(--a-light);
   border-color: var(--a-mid);
-  background: rgba(var(--o-mid), .13);
-  box-shadow: 0 0 0 1px var(--a-dim), 0 2px 16px var(--a-dim);
+  background: rgba(var(--o-mid), .18);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 0 0 1px var(--a-dim), 0 2px 18px var(--a-dim);
 }
 
-.ui-layer[data-theme="light"] .ctl-btn { background: rgba(255,255,255,.7); border-color: var(--border); }
-.ui-layer[data-theme="light"] .ctl-btn:hover { color: #1f2937; }
+.ui-layer[data-theme="light"] .ctl-btn { background: rgba(255,255,255,.4); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.08); }
+.ui-layer[data-theme="light"] .ctl-btn:hover { color: #1f2937; background: rgba(255,255,255,.55); }
 
 /* ─── WEATHER WIDGET (top-right; sized to match the 2-button cluster:
    height = one button (38px), width = both buttons + gap (86px)) ─── */
@@ -193,10 +198,12 @@ html, body, #root {
   grid-template-columns: 30% 70%;
   align-items: center;
   padding: 0 7px;
-  background: rgba(0,0,0,.35);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 2px 14px rgba(0,0,0,.4);
+  background: rgba(255,255,255,.07);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3);
 }
 .wx-icon { display: grid; place-items: center; }
 .wx-icon svg { width: 20px; height: 20px; }
@@ -208,7 +215,7 @@ html, body, #root {
   letter-spacing: .01em;
   text-align: center;
 }
-.ui-layer[data-theme="light"] .wx-widget { background: rgba(255,255,255,.7); border-color: var(--border); }
+.ui-layer[data-theme="light"] .wx-widget { background: rgba(255,255,255,.4); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.08); }
 
 #messages {
   flex: 1;
@@ -222,9 +229,10 @@ html, body, #root {
   user-select: text;
   min-height: 0;
   /* Fade content out toward the top edge — no hard clip line where a
-     scrolled bubble meets the container boundary. */
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.4) 16px, black 38px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.4) 16px, black 38px);
+     scrolled bubble meets the container boundary. Kept tight so it
+     only softens the seam, never dims live message text. */
+  mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.5) 4px, black 12px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.5) 4px, black 12px);
 }
 
 #messages { -ms-overflow-style: none; scrollbar-width: none; }
@@ -280,11 +288,13 @@ html, body, #root {
 }
 
 .msg.ai .msg-bubble {
-  background: #000;
-  border: 1px solid var(--border);
+  background: rgba(255,255,255,.06);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid rgba(255,255,255,.12);
   border-radius: 8px 20px 20px 20px;
   color: var(--t1);
-  box-shadow: 0 2px 16px rgba(0,0,0,.6);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 4px 20px rgba(0,0,0,.35);
 }
 
 .msg-link {
@@ -299,25 +309,27 @@ html, body, #root {
 .ui-layer[data-theme="light"] .msg-link:hover { color: #0d47a1; }
 
 .ui-layer[data-theme="light"] .msg.ai .msg-bubble {
-  background: #f0f4f8;
-  border: 1px solid var(--border);
+  background: rgba(255,255,255,.45);
+  border: 1px solid rgba(255,255,255,.6);
   color: var(--t1);
-  box-shadow: 0 2px 8px rgba(0,0,0,.1);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 2px 12px rgba(0,0,0,.08);
 }
 
 .msg.user .msg-bubble {
-  background: #000;
-  border: 1px solid rgba(var(--o-core), .38);
+  background: rgba(var(--o-mid), .17);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(var(--o-core), .4);
   border-radius: 20px 8px 20px 20px;
   color: var(--t1);
-  box-shadow: 0 4px 18px rgba(0,0,0,.6);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 4px 20px var(--a-dim);
 }
 
 .ui-layer[data-theme="light"] .msg.user .msg-bubble {
-  background: #e0e7ff;
-  border: 1px solid var(--border);
+  background: rgba(59,130,246,.16);
+  border: 1px solid rgba(255,255,255,.6);
   color: var(--t1);
-  box-shadow: 0 2px 8px rgba(0,0,0,.1);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 2px 12px rgba(0,0,0,.08);
 }
 
 .typing-indicator { display: flex; align-items: center; gap: 5px; padding: 4px 0; }
@@ -345,22 +357,24 @@ html, body, #root {
   gap: 8px;
   padding: 0 6px 0 18px;
   min-height: 52px;
-  background: #000;
-  border: 1px solid var(--border-mid);
+  background: rgba(15,17,22,.65);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255,255,255,.28);
   border-radius: 28px;
-  box-shadow: 0 4px 32px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.04);
-  transition: border-color .2s, box-shadow .2s;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 4px 32px rgba(0,0,0,.5);
+  transition: border-color .2s, box-shadow .2s, background .2s;
 }
 
 .ui-layer[data-theme="light"] #input-bar {
-  background: #f8fafc;
-  border: 1px solid var(--border);
-  box-shadow: 0 2px 16px rgba(0,0,0,.08);
+  background: rgba(255,255,255,.6);
+  border: 1px solid rgba(30,41,59,.18);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 4px 20px rgba(0,0,0,.14);
 }
 
 #input-bar:focus-within {
   border-color: var(--a-mid);
-  box-shadow: 0 4px 32px rgba(0,0,0,.4), 0 0 0 3px var(--a-soft), inset 0 1px 0 rgba(255,255,255,.04);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 4px 32px rgba(0,0,0,.5), 0 0 0 3px var(--a-soft);
 }
 
 #user-input {
@@ -397,19 +411,19 @@ html, body, #root {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--a-mid);
+  background: linear-gradient(155deg, var(--a-light), var(--a-mid));
   border: none;
   border-radius: 50%;
   cursor: pointer;
   color: white;
-  box-shadow: 0 2px 12px var(--a-dim);
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.5), inset 0 -6px 8px -4px rgba(0,0,0,.25), 0 2px 12px var(--a-dim);
   transition: background .2s, transform .15s var(--e2), box-shadow .2s;
 }
 
 #send-btn:hover {
-  background: var(--a-light);
+  background: linear-gradient(155deg, var(--a-light), var(--a));
   transform: scale(1.1);
-  box-shadow: 0 4px 20px var(--a-dim);
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.5), inset 0 -6px 8px -4px rgba(0,0,0,.25), 0 4px 20px var(--a-dim);
 }
 
 #send-btn:disabled { opacity: .25; transform: none; box-shadow: none; }
@@ -447,25 +461,28 @@ html, body, #root {
   font-size: 12.5px;
   font-weight: 400;
   color: var(--t2);
-  background: rgba(0,0,0,.4);
-  border: 1px solid var(--border);
+  background: rgba(255,255,255,.06);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  border: 1px solid rgba(255,255,255,.13);
   border-radius: 999px;
   padding: 8px 14px;
   cursor: pointer;
-  transition: color .18s, border-color .18s, background .18s, transform .15s var(--e2);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 2px 12px rgba(0,0,0,.25);
+  transition: color .18s, border-color .18s, background .18s, transform .15s var(--e2), box-shadow .18s;
   animation: msgIn .35s var(--e1) both;
 }
 .suggestion-chip svg { width: 14px; height: 14px; color: var(--a-light); flex-shrink: 0; }
 .suggestion-chip:hover {
   color: var(--t1);
   border-color: var(--a-mid);
-  background: rgba(var(--o-mid), .1);
-  transform: translateY(-1px);
+  background: rgba(var(--o-mid), .14);
+  transform: translateY(-1px) scale(1.03);
 }
 .suggestion-chip:focus-visible { outline: none; border-color: var(--a-mid); box-shadow: 0 0 0 3px var(--a-soft); }
 
-.ui-layer[data-theme="light"] .suggestion-chip { background: rgba(255,255,255,.65); }
-.ui-layer[data-theme="light"] .suggestion-chip:hover { color: #1f2937; }
+.ui-layer[data-theme="light"] .suggestion-chip { background: rgba(255,255,255,.35); border-color: rgba(255,255,255,.6); box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 2px 12px rgba(0,0,0,.06); }
+.ui-layer[data-theme="light"] .suggestion-chip:hover { color: #1f2937; background: rgba(255,255,255,.5); }
 
 /* Honor reduced-motion: keep the UI still for users who ask for it (canvas
    background is unaffected — this only tames CSS transitions/animations). */

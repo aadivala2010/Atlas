@@ -773,6 +773,26 @@ async def _dispatch_action(req: CommandRequest):
                 print(f"DDG Error: {e}")
             return {"status": "error", "message": "No search results found"}
 
+        # ── 2b. GET WEATHER ──────────────────────────────────────────────────
+        elif action == "get_weather":
+            # Same Open-Meteo endpoint/coords/unit as the desktop widget
+            # (client/src/App.jsx WEATHER_URL) so the agent's answer always
+            # matches what Aadi sees on screen — never a separate web search.
+            def _fetch():
+                url = ("https://api.open-meteo.com/v1/forecast?latitude=40.0379&longitude=-76.3055"
+                       "&current=temperature_2m,weather_code,is_day&temperature_unit=fahrenheit"
+                       "&timezone=America%2FNew_York")
+                r = requests.get(url, timeout=10)
+                r.raise_for_status()
+                return r.json()
+            try:
+                data = await asyncio.to_thread(_fetch)
+                c = data["current"]
+                temp_f = round(c["temperature_2m"])
+                return {"status": "success", "output": f"Lancaster, PA: {temp_f}°F right now."}
+            except Exception as e:
+                return {"status": "error", "message": f"Couldn't fetch weather: {e}"}
+
         # ── 3. SEARCH FILES ──────────────────────────────────────────────────
         elif action == "search_files":
             pattern = data.get("pattern", "*")

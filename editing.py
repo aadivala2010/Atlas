@@ -99,12 +99,18 @@ def _download(url: str, dest_dir: str):
     os.makedirs(dest_dir, exist_ok=True)
     ffloc = _ffmpeg_location()
     if ffloc:
-        # Merge best 1080p video + audio into a single mp4 (needs ffmpeg).
-        fmt = ("bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
+        # Merge best 1080p H.264 video + audio into a single mp4 (needs ffmpeg).
+        # vcodec^=avc1 excludes AV1/VP9 mp4 streams: Windows' built-in video
+        # player can't decode those without an extra Store codec pack, and
+        # fails with an opaque "Server execution failed" dialog instead of
+        # a clear codec error.
+        fmt = ("bestvideo[height<=1080][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+               "bestvideo[height<=1080][vcodec^=avc1]+bestaudio/"
+               "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
                "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
     else:
         # No ffmpeg: fall back to a progressive single-file stream (<=720p).
-        fmt = "best[ext=mp4][height<=720]/best[height<=720]/best"
+        fmt = "best[ext=mp4][vcodec^=avc1][height<=720]/best[ext=mp4][height<=720]/best[height<=720]/best"
 
     opts = {
         "outtmpl": os.path.join(dest_dir, "%(title).150B [%(id)s].%(ext)s"),

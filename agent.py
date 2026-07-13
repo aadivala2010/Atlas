@@ -85,6 +85,8 @@ LINKS: To open a link you MUST actually call open_web with that exact URL — ne
 MANDATORY SEARCH RULE, THIS OVERRIDES ALL OTHER BEHAVIOR:
 You MUST call search_web BEFORE answering ANY question about dates, times, schedules, launches, releases, deadlines, news, current events, sports scores, politics, prices, stock values, exchange rates, people's current roles/statuses, or anything that could have changed since 2024. NEVER answer these from memory — your training data is stale. A wrong answer from memory is worse than taking 2 seconds to search. If in doubt, search.
 
+WEATHER: For ANY weather question (current temp, "what's it like outside", forecast, etc.) call get_weather — never search_web for this. Always state the temperature in Fahrenheit, never Celsius, and never convert or re-derive it — report the exact number get_weather returns so it always matches the desktop widget.
+
 find_duplicates: pass delete=false first to report duplicate groups, then delete=true to actually remove extras (oldest copy is always kept). Never call run_shell for this — there is no 'uniq' on Windows.
 
 system_control controls: screenshot, volume_up, volume_down, volume_mute, volume_set (value 0-100), brightness_set (value 0-100), lock, sleep, shutdown, restart, cancel_shutdown, empty_recycle_bin"""
@@ -124,6 +126,7 @@ TOOLS = [
     _fn("delete_file", "Delete a file or folder (moves it to the Recycle Bin). Destructive — Aadi will be asked to confirm first.", {"path": _S}, ["path"]),
     _fn("list_directory", "List contents of a folder.", {"path": _S}),
     _fn("search_web", "Search the internet for real-time information, news, facts, or prices.", {"query": _S}, ["query"]),
+    _fn("get_weather", "Get the current temperature in Lancaster, PA in Fahrenheit. Always use this for weather questions instead of search_web — it's the exact same source as the desktop widget, so the number always matches what Aadi sees on screen."),
     _fn("scrape_url", "Fetch and read the text content of a specific web page URL.", {"url": _S}, ["url"]),
     _fn("run_shell", "Execute a shell or PowerShell command.", {"command": _S}, ["command"]),
     _fn("system_control", "Screenshot/volume/brightness/power. See system_control controls above.", {"control": _S, "value": _I}, ["control"]),
