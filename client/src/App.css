@@ -494,6 +494,21 @@ html, body, #root {
   inset: 0;
 }
 
+/* ─── VOICE MODE ───
+   Both #chat-column and #robot-column clip anything crossing their own edge
+   (see #robot-column above), so centering the robot by sliding it left over
+   the chat panel would just get it cut off. Instead: hide the chat panel and
+   let the robot's own panel take the full width, then center inside that —
+   no edge left to clip against. Vertical position is untouched on purpose. */
+.voice-mode #app-header,
+.voice-mode #chat-column {
+  display: none;
+}
+
+.voice-mode #robot-column {
+  grid-column: 1 / -1;
+}
+
 /* ─── EMPTY-STATE SUGGESTION CHIPS ─── */
 .suggestions {
   display: flex;

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, screen, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, screen, shell, session } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const http = require('http')
@@ -176,6 +176,12 @@ function startPhoneServer(projectRoot) {
 
 async function createWallpaperWindow() {
   const bounds = getDesktopBounds()
+
+  // Voice mode's always-on mic (App.jsx) needs this granted, not prompted —
+  // there's no title bar to show Chromium's permission bubble against.
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(permission === 'media')
+  })
 
   mainWindow = new BrowserWindow({
     ...bounds,

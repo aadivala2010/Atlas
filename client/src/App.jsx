@@ -70,6 +70,15 @@ const SUGGESTION_POOL = [
   { icon: 'lock', label: 'Lock my PC', prompt: 'Lock my computer' },
 ]
 
+// Voice mode: wake word, exit phrase, and VAD tuning. Alternates on ATLAS cover
+// whisper's common mishearings of the wake word.
+const WAKE_RE = /\bhey,?\s*(atlas|at\s?las|atlus|adlas)\b/i
+const EXIT_VOICE_RE = /\b(go\s+)?back\s+to\s+chat(\s+mode)?\b|\bexit\s+voice(\s+mode)?\b/i
+const SPEECH_RMS = 0.015       // getFloatTimeDomainData RMS threshold that counts as "talking"
+const SILENCE_MS = 2000        // trailing silence that ends an utterance
+const MAX_UTTERANCE_MS = 15000 // hard cap so a stuck-open mic can't record forever
+const BARGE_SUSTAIN_MS = 300   // speech must hold this long over Atlas's own TTS to count as a real interruption, not an echo blip
+
 // Fisher-Yates — a fresh order per app launch so even the groupings vary.
 const shuffled = (arr) => {
   const a = [...arr]
@@ -175,6 +184,22 @@ function App() {
   const audioRef = useRef(null)
   const abortRef = useRef(null)
   const escTimerRef = useRef(null)
+
+  // Voice mode — hands-free "hey Atlas" wake word + barge-in. voiceMode is the
+  // only bit of state the UI renders (the mode switch); everything else is a
+  // ref so the VAD tick (runs every frame) never triggers a re-render.
+  const [voiceMode, setVoiceMode] = useState(false)
+  const micStreamRef = useRef(null)
+  const rafRef = useRef(null)
+  const recorderRef = useRef(null)
+  const chunksRef = useRef([])
+  const phaseRef = useRef('idle')
+  const voiceModeRef = useRef(false)
+  const turnIdRef = useRef(0)          // bumped on interruption/exit so stale STT/agent/TTS callbacks become no-ops
+  const voiceAbortRef = useRef(null)
+  const recordingStartRef = useRef(0)
+  const silenceStartRef = useRef(null)
+  const bargeStartRef = useRef(null)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -349,19 +374,228 @@ function App() {
     }
   }
 
-  const speakText = (text) => {
-    if (!voiceEnabled || !text) return
+  // `force` lets voice mode speak even with the mute toggle off; `onEnded`
+  // lets voice mode know when to go back to listening.
+  const speakText = (text, opts = {}) => {
+    const { force = false, onEnded } = opts
+    if ((!voiceEnabled && !force) || !text) { onEnded?.(); return }
     const clean = text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/\[.*?\]/g, '').replace(/[_*~`#>\-=\[\](){}|\\/]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1800)
-    if (!clean) return
+    if (!clean) { onEnded?.(); return }
     stopSpeaking()
     // Point <audio> straight at the streaming endpoint so playback starts on the
     // first chunk instead of waiting for a full fetch+blob download.
     const audio = new Audio(`${BRIDGE_BASE}/api/tts?text=${encodeURIComponent(clean)}`)
     audioRef.current = audio
-    audio.onended = () => { if (audioRef.current === audio) audioRef.current = null }
-    audio.onerror = () => { console.error('TTS playback failed'); if (audioRef.current === audio) audioRef.current = null }
-    audio.play().catch(e => console.error('TTS failed:', e.message))
+    audio.onended = () => { if (audioRef.current === audio) audioRef.current = null; onEnded?.() }
+    audio.onerror = () => { console.error('TTS playback failed'); if (audioRef.current === audio) audioRef.current = null; onEnded?.() }
+    audio.play().catch(e => { console.error('TTS failed:', e.message); onEnded?.() })
   }
+
+  // ── Voice mode ──────────────────────────────────────────────────────────
+  const setPhase = (p) => { phaseRef.current = p }
+
+  const startRecorder = () => {
+    chunksRef.current = []
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : ''
+    const rec = new MediaRecorder(micStreamRef.current, mimeType ? { mimeType } : undefined)
+    rec.ondataavailable = (e) => { if (e.data.size) chunksRef.current.push(e.data) }
+    rec.start()
+    recorderRef.current = rec
+  }
+
+  // A fresh MediaRecorder per utterance — a single long-running recorder with
+  // a timeslice would hand back webm chunks that lack container headers after
+  // the first, which whisper can't decode.
+  const finalizeRecording = () => {
+    const rec = recorderRef.current
+    if (!rec) return
+    rec.onstop = () => { recorderRef.current = null; handleUtterance(new Blob(chunksRef.current, { type: 'audio/webm' })) }
+    rec.stop()
+  }
+
+  const discardRecorder = () => {
+    const rec = recorderRef.current
+    if (!rec) return
+    rec.onstop = () => { recorderRef.current = null }
+    rec.stop()
+  }
+
+  const exitVoiceMode = () => {
+    turnIdRef.current++
+    stopSpeaking()
+    voiceAbortRef.current?.abort()
+    voiceModeRef.current = false
+    setVoiceMode(false)
+    setPhase('idle')
+  }
+
+  const toggleVoiceMode = () => {
+    if (voiceModeRef.current) { exitVoiceMode(); return }
+    stopSpeaking() // stop any chat-mode TTS before switching over
+    voiceModeRef.current = true
+    setVoiceMode(true)
+    setPhase('idle')
+  }
+
+  const runVoiceCommand = async (text, turn) => {
+    addMessage('user', text)
+    setPhase('thinking')
+    voiceAbortRef.current = new AbortController()
+    try {
+      const res = await fetch(AGENT_CHAT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, channel: 'voice' }),
+        signal: voiceAbortRef.current.signal,
+      })
+      if (turnIdRef.current !== turn) return
+      if (!res.ok) throw new Error(`Error ${res.status}`)
+      const data = await res.json()
+      if (turnIdRef.current !== turn) return
+      setPendingAction(data.pending || null)
+      const reply = data.text || 'Done.'
+      addMessage('ai', reply)
+      setPhase('speaking')
+      speakText(reply, { force: true, onEnded: () => { if (turnIdRef.current === turn) setPhase('idle') } })
+    } catch (e) {
+      if (e.name === 'AbortError' || turnIdRef.current !== turn) return
+      addMessage('ai', 'Error: ' + e.message)
+      setPhase('idle')
+    }
+  }
+
+  // Runs after every captured utterance, in both chat mode (wake-word check
+  // only — nothing else is ever sent anywhere) and voice mode (real commands).
+  const handleUtterance = async (blob) => {
+    const turn = turnIdRef.current
+    setPhase('transcribing')
+    try {
+      const res = await fetch(`${BRIDGE_BASE}/api/stt`, { method: 'POST', body: blob })
+      if (turnIdRef.current !== turn) return
+      const { text } = await res.json()
+      const transcript = (text || '').trim()
+
+      if (!voiceModeRef.current) {
+        const m = WAKE_RE.exec(transcript)
+        if (!m) { setPhase('idle'); return }
+        voiceModeRef.current = true
+        setVoiceMode(true)
+        const rest = transcript.slice(m.index + m[0].length).replace(/^[,.\s]+/, '').trim()
+        if (!rest) { setPhase('idle'); return }
+        await runVoiceCommand(rest, turn)
+        return
+      }
+
+      if (EXIT_VOICE_RE.test(transcript)) { exitVoiceMode(); return }
+      if (transcript.length < 2) { setPhase('idle'); return } // empty/noise — keep listening
+      await runVoiceCommand(transcript, turn)
+    } catch {
+      if (turnIdRef.current === turn) setPhase('idle')
+    }
+  }
+
+  // One RMS check per animation frame — the whole state machine in one place:
+  // idle waits for speech to start a recording, recording waits for silence to
+  // end it, and speaking/thinking/transcribing watch for a sustained
+  // interruption (barge-in) over Atlas's own voice.
+  const vadStep = (rms, now) => {
+    const phase = phaseRef.current
+    if (phase === 'idle') {
+      if (rms > SPEECH_RMS) {
+        startRecorder()
+        recordingStartRef.current = now
+        silenceStartRef.current = null
+        setPhase('recording')
+      }
+      return
+    }
+    if (phase === 'recording') {
+      if (rms > SPEECH_RMS) silenceStartRef.current = null
+      else if (silenceStartRef.current === null) silenceStartRef.current = now
+      const elapsed = now - recordingStartRef.current
+      const silent = silenceStartRef.current !== null && (now - silenceStartRef.current >= SILENCE_MS)
+      if (silent || elapsed >= MAX_UTTERANCE_MS) finalizeRecording()
+      return
+    }
+    // speaking / thinking / transcribing
+    if (rms > SPEECH_RMS) {
+      if (!recorderRef.current) {
+        bargeStartRef.current = now
+        startRecorder()
+      } else if (now - bargeStartRef.current >= BARGE_SUSTAIN_MS) {
+        turnIdRef.current++
+        stopSpeaking()
+        voiceAbortRef.current?.abort()
+        recordingStartRef.current = bargeStartRef.current
+        silenceStartRef.current = null
+        setPhase('recording')
+      }
+    } else if (recorderRef.current) {
+      discardRecorder() // speech didn't sustain 300ms — false alarm, not a real interruption
+    }
+  }
+
+  // Always-on mic (per Aadi's call: wake word must work from chat mode too,
+  // not just once voice mode is already on) + energy-based VAD. Echo
+  // cancellation is required so Atlas's own TTS coming out of the speakers
+  // can't wake or interrupt itself.
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        })
+        if (cancelled) { stream.getTracks().forEach(t => t.stop()); return }
+        micStreamRef.current = stream
+        const ctx = new (window.AudioContext || window.webkitAudioContext)()
+        const analyser = ctx.createAnalyser()
+        analyser.fftSize = 1024
+        ctx.createMediaStreamSource(stream).connect(analyser)
+        const buf = new Float32Array(analyser.fftSize)
+        const tick = () => {
+          if (cancelled) return
+          analyser.getFloatTimeDomainData(buf)
+          let sumSq = 0
+          for (let i = 0; i < buf.length; i++) sumSq += buf[i] * buf[i]
+          vadStep(Math.sqrt(sumSq / buf.length), performance.now())
+          rafRef.current = requestAnimationFrame(tick)
+        }
+        tick()
+      } catch (e) {
+        console.error('Mic access failed — wake word and voice mode are unavailable:', e.message)
+      }
+    })()
+    return () => {
+      cancelled = true
+      if (rafRef.current) cancelAnimationFrame(rafRef.current)
+      micStreamRef.current?.getTracks().forEach(t => t.stop())
+    }
+  }, [])
+
+  // Shift+Tab+V toggle — in-app only (works whenever Atlas is focused, which
+  // it is whenever you're looking at it to use voice mode anyway).
+  useEffect(() => {
+    const held = new Set()
+    const onKeyDown = (e) => {
+      held.add(e.key)
+      if (e.key === 'Tab' && held.has('Shift')) e.preventDefault() // don't let focus jump mid-chord
+      if ((e.key === 'v' || e.key === 'V') && held.has('Shift') && held.has('Tab')) {
+        e.preventDefault()
+        toggleVoiceMode()
+      }
+    }
+    const onKeyUp = (e) => held.delete(e.key)
+    const onBlur = () => held.clear() // missed keyups otherwise leave stale keys held
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
   const callBridge = async (action, data) => {
     try {
@@ -534,7 +768,7 @@ function App() {
 
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${voiceMode ? ' voice-mode' : ''}`}>
       <div className="bg-layer">
         <video
           ref={videoRef}

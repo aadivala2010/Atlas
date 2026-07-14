@@ -415,6 +415,8 @@ async def handle_message(text: str, channel: str) -> dict:
             if not prefs_block.startswith("SAVED USER PREFERENCES"):
                 prefs_block = ""
             system_text = build_system_prompt(prefs_block)
+            if channel == "voice":
+                system_text += "\n\nVOICE MODE: Aadi is speaking to you and will hear this reply read aloud by TTS. Keep it short and conversational, plain spoken sentences only — no markdown, no code blocks, no lists, no emoji; spell out anything that wouldn't make sense spoken aloud."
 
             tools_used: list[str] = []
             text_out, new_history, pending = await _run_loop(history, 0, use_tools, time.monotonic(), system_text, tools_used)
