@@ -75,7 +75,7 @@ const SUGGESTION_POOL = [
 const WAKE_RE = /\bhey,?\s*(atlas|at\s?las|atlus|adlas)\b/i
 const EXIT_VOICE_RE = /\b(go\s+)?back\s+to\s+chat(\s+mode)?\b|\bexit\s+voice(\s+mode)?\b/i
 const SPEECH_RMS = 0.015       // getFloatTimeDomainData RMS threshold that counts as "talking"
-const SILENCE_MS = 2000        // trailing silence that ends an utterance
+const SILENCE_MS = 900         // trailing silence that ends an utterance — the biggest lever on perceived response latency; too low risks cutting off a mid-sentence pause
 const MAX_UTTERANCE_MS = 15000 // hard cap so a stuck-open mic can't record forever
 const BARGE_SUSTAIN_MS = 300   // speech must hold this long over Atlas's own TTS to count as a real interruption, not an echo blip
 
