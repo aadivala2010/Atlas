@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { SplineScene } from './components/ui/splite'
-import atlasLogo from './assets/atlas-logo.png'
 import './App.css'
 
 // Live-video wallpapers, toggled with /1../4 — files live in client/public/live-bg
@@ -30,8 +29,6 @@ const Svg = (p) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{p.children}</svg>
 )
 const ICONS = {
-  sun: <Svg><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></Svg>,
-  moon: <Svg><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></Svg>,
   volume: <Svg><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" /></Svg>,
   volumeOff: <Svg><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><line x1="23" y1="9" x2="17" y2="15" /><line x1="17" y1="9" x2="23" y2="15" /></Svg>,
   camera: <Svg><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></Svg>,
@@ -44,7 +41,17 @@ const ICONS = {
   rocket: <Svg><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" /><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" /><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0" /><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5" /></Svg>,
   lock: <Svg><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></Svg>,
   window: <Svg><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M2 8.5h20M6 6.2h.01M9 6.2h.01" /></Svg>,
+  waterfall: <Svg><path d="M12 3c-4 5-7 8.5-7 12a7 7 0 0 0 14 0c0-3.5-3-7-7-12z" /></Svg>,
+  mountain: <Svg><path d="M3 20 9 8l4 6 3-4 5 10z" /></Svg>,
+  vortex: <Svg><circle cx="12" cy="12" r="3" /><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(-25 12 12)" /><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(25 12 12)" /></Svg>,
 }
+
+// Icon + label shown per WALLPAPERS index on the header's wallpaper-cycle button.
+const WALLPAPER_META = [
+  { icon: 'waterfall', label: 'Waterfall' },
+  { icon: 'mountain', label: 'Mount Fuji' },
+  { icon: 'vortex', label: 'Cosmic Vortex' },
+]
 
 // Empty-state quick actions — a pool the UI cycles a rotating window of 4 from,
 // so the same four don't show every time. Disappear once the conversation starts.
@@ -179,8 +186,11 @@ function App() {
 
   // Wallpaper videos vary wildly in brightness — sample a downscaled frame
   // every 800ms and flip the header/chip/text contrast so it never washes
-  // out against a bright sky or disappears into a dark scene. Hysteresis
-  // (160 up / 130 down) avoids flicker right at the threshold.
+  // out against a bright sky or disappears into a dark scene. Only the
+  // left half / top ~60% is sampled since that's where the chat column's
+  // text actually sits (right column is the robot stage) — averaging the
+  // whole frame let a bright patch elsewhere mask a washed-out chat area.
+  // Hysteresis (140 up / 115 down) avoids flicker right at the threshold.
   useEffect(() => {
     const canvas = document.createElement('canvas')
     canvas.width = 16
@@ -192,10 +202,17 @@ function App() {
       try {
         ctx.drawImage(v, 0, 0, 16, 9)
         const { data } = ctx.getImageData(0, 0, 16, 9)
-        let sum = 0
-        for (let i = 0; i < data.length; i += 4) sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]
-        const avg = sum / (data.length / 4)
-        setBgBright(prev => avg > (prev ? 130 : 160))
+        let sum = 0, count = 0
+        for (let y = 0; y < 9; y++) {
+          if (y >= 6) continue // top ~60% of rows
+          for (let x = 0; x < 8; x++) { // left half of columns
+            const i = (y * 16 + x) * 4
+            sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]
+            count++
+          }
+        }
+        const avg = sum / count
+        setBgBright(prev => avg > (prev ? 115 : 140))
       } catch { /* frame not ready yet */ }
     }, 800)
     return () => clearInterval(id)
@@ -503,8 +520,8 @@ function App() {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() }
   }
 
-  // Header toggles — expose theme + whether Atlas speaks replies (TTS output).
-  const toggleTheme = () => setTheme(t => (t === 'dark' ? 'light' : 'dark'))
+  // Header toggles — expose the wallpaper cycler + whether Atlas speaks replies (TTS output).
+  const cycleWallpaper = () => setWallpaper(w => (w + 1) % WALLPAPERS.length)
   const toggleVoice = () => { if (voiceEnabled) stopSpeaking(); setVoiceEnabled(v => !v) }
 
   const showSuggestions = messages.length <= 1 && !isProcessing
@@ -528,10 +545,9 @@ function App() {
         />
       </div>
 
-      <div className="ui-layer" data-theme={theme} data-adaptive={bgBright ? 'bright' : 'dim'}>
+      <div className="ui-layer" data-theme={theme} data-adaptive={bgBright ? 'bright' : 'dim'} data-wallpaper={wallpaper}>
         <header id="app-header">
           <div className="brand">
-            <img className="brand-mark" src={atlasLogo} alt="Atlas" />
             <span className="brand-name">ATLAS</span>
           </div>
           <div className="header-controls">
@@ -544,10 +560,10 @@ function App() {
             >{voiceEnabled ? ICONS.volume : ICONS.volumeOff}</button>
             <button
               className="ctl-btn"
-              onClick={toggleTheme}
-              title={theme === 'dark' ? 'Switch to light' : 'Switch to dark'}
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            >{theme === 'dark' ? ICONS.moon : ICONS.sun}</button>
+              onClick={cycleWallpaper}
+              title={`Wallpaper: ${WALLPAPER_META[wallpaper].label} (click to cycle)`}
+              aria-label="Cycle wallpaper"
+            >{ICONS[WALLPAPER_META[wallpaper].icon]}</button>
           </div>
           <div className="wx-widget" title={weather && !weather.error ? `${weather.label} in Lancaster, PA` : 'Lancaster, PA weather'}>
             <div className="wx-icon">{weather && !weather.error ? WX[weather.icon] : WX.cloudy}</div>

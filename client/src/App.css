@@ -155,15 +155,6 @@ html, body, #root {
 
 .brand { display: flex; align-items: center; gap: 12px; }
 
-.brand-mark {
-  width: 40px; height: 40px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  object-fit: cover;
-  display: block;
-  box-shadow: 0 2px 16px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.05);
-}
-
 .brand-name {
   font-family: 'JetBrains Mono', monospace;
   font-size: 15px;
@@ -196,8 +187,8 @@ html, body, #root {
   width: 38px; height: 38px;
   display: grid; place-items: center;
   background: rgba(255,255,255,.07);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(42px) saturate(180%);
+  -webkit-backdrop-filter: blur(42px) saturate(180%);
   border: 1px solid rgba(255,255,255,.14);
   border-radius: 12px;
   color: var(--t2);
@@ -236,8 +227,8 @@ html, body, #root {
   align-items: center;
   padding: 0 7px;
   background: rgba(255,255,255,.07);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(42px) saturate(180%);
+  -webkit-backdrop-filter: blur(42px) saturate(180%);
   border: 1px solid rgba(255,255,255,.14);
   border-radius: 12px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3);
@@ -255,6 +246,14 @@ html, body, #root {
 .ui-layer[data-theme="light"] .wx-widget,
 .ui-layer[data-adaptive="bright"] .wx-widget { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.12); }
 .ui-layer[data-adaptive="dim"] .wx-widget { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3); }
+
+/* Wallpapers /1 and /2 wash the widget out see-thru — same override as #input-bar / sent bubbles. */
+.ui-layer[data-wallpaper="0"] .wx-widget,
+.ui-layer[data-wallpaper="1"] .wx-widget {
+  background: rgba(30,32,38,.55);
+  border-color: rgba(255,255,255,.22);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 4px 18px rgba(0,0,0,.4);
+}
 
 #messages {
   flex: 1;
@@ -326,15 +325,16 @@ html, body, #root {
   min-width: 0;
 }
 
-.msg.ai .msg-bubble {
+.msg.ai .msg-bubble, .msg.user .msg-bubble {
   background: rgba(255,255,255,.06);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(42px) saturate(160%);
+  -webkit-backdrop-filter: blur(42px) saturate(160%);
   border: 1px solid rgba(255,255,255,.12);
-  border-radius: 8px 20px 20px 20px;
   color: var(--t1);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 4px 20px rgba(0,0,0,.35);
 }
+.msg.ai .msg-bubble { border-radius: 8px 20px 20px 20px; }
+.msg.user .msg-bubble { border-radius: 20px 8px 20px 20px; }
 
 .msg-link {
   color: #5aa2ff;
@@ -348,35 +348,24 @@ html, body, #root {
 .ui-layer[data-theme="light"] .msg-link:hover { color: #0d47a1; }
 
 .ui-layer[data-theme="light"] .msg.ai .msg-bubble,
-.ui-layer[data-adaptive="bright"] .msg.ai .msg-bubble {
+.ui-layer[data-theme="light"] .msg.user .msg-bubble,
+.ui-layer[data-adaptive="bright"] .msg.ai .msg-bubble,
+.ui-layer[data-adaptive="bright"] .msg.user .msg-bubble {
   background: rgba(255,255,255,.5);
   border: 1px solid rgba(255,255,255,.6);
   color: var(--t1);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 2px 12px rgba(0,0,0,.1);
 }
-.ui-layer[data-adaptive="dim"] .msg.ai .msg-bubble {
-  background: rgba(255,255,255,.06);
-  border: 1px solid rgba(255,255,255,.12);
+.ui-layer[data-adaptive="dim"] .msg.ai .msg-bubble,
+.ui-layer[data-adaptive="dim"] .msg.user .msg-bubble {
+  background: linear-gradient(rgba(10,14,20,.25), rgba(10,14,20,.25)), rgba(255,255,255,.12);
+  border: 1px solid rgba(255,255,255,.16);
   color: var(--t1);
+  text-shadow: 0 1px 3px rgba(0,0,0,.5);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 4px 20px rgba(0,0,0,.35);
 }
-
-.msg.user .msg-bubble {
-  background: rgba(var(--o-mid), .17);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid rgba(var(--o-core), .4);
-  border-radius: 20px 8px 20px 20px;
-  color: var(--t1);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 4px 20px var(--a-dim);
-}
-
-.ui-layer[data-theme="light"] .msg.user .msg-bubble {
-  background: rgba(59,130,246,.16);
-  border: 1px solid rgba(255,255,255,.6);
-  color: var(--t1);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 2px 12px rgba(0,0,0,.08);
-}
+.ui-layer[data-adaptive="bright"] .msg.ai .msg-bubble,
+.ui-layer[data-adaptive="bright"] .msg.user .msg-bubble { text-shadow: 0 1px 2px rgba(255,255,255,.4); }
 
 .typing-indicator { display: flex; align-items: center; gap: 5px; padding: 4px 0; }
 .typing-dot {
@@ -404,8 +393,8 @@ html, body, #root {
   padding: 0 6px 0 18px;
   min-height: 52px;
   background: rgba(15,17,22,.65);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(42px) saturate(180%);
+  -webkit-backdrop-filter: blur(42px) saturate(180%);
   border: 1px solid rgba(255,255,255,.28);
   border-radius: 28px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 4px 32px rgba(0,0,0,.5);
@@ -418,8 +407,35 @@ html, body, #root {
   box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 4px 20px rgba(0,0,0,.14);
 }
 
+/* Actual video brightness wins over the manual theme, same as .ctl-btn —
+   force the dark-chrome look back when the wallpaper is dark even if the
+   app theme is "light", so the input bar never mismatches the sky. */
+.ui-layer[data-adaptive="dim"] #input-bar {
+  background: rgba(15,17,22,.65);
+  border: 1px solid rgba(255,255,255,.28);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 4px 32px rgba(0,0,0,.5);
+}
+
+/* Wallpaper /1 (waterfall) specifically washes the bar out white — override
+   regardless of sampled brightness or theme. */
+.ui-layer[data-wallpaper="0"] #input-bar {
+  background: rgba(30,32,38,.55);
+  border: 1px solid rgba(255,255,255,.16);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 4px 24px rgba(0,0,0,.4);
+}
+
 #input-bar:focus-within {
   border-color: var(--a-mid);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 4px 32px rgba(0,0,0,.5), 0 0 0 3px var(--a-soft);
+}
+
+.ui-layer[data-theme="light"] #input-bar:focus-within {
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 4px 20px rgba(0,0,0,.14), 0 0 0 3px var(--a-soft);
+}
+.ui-layer[data-wallpaper="0"] #input-bar:focus-within {
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 4px 24px rgba(0,0,0,.4), 0 0 0 3px var(--a-soft);
+}
+.ui-layer[data-adaptive="dim"] #input-bar:focus-within {
   box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 4px 32px rgba(0,0,0,.5), 0 0 0 3px var(--a-soft);
 }
 
@@ -429,7 +445,7 @@ html, body, #root {
   background: transparent;
   border: none;
   outline: none;
-  color: var(--t1);
+  color: #fff;
   font-family: 'DM Sans', sans-serif;
   font-size: 15px;
   line-height: 1.4;
@@ -439,15 +455,7 @@ html, body, #root {
   margin: 0;
 }
 
-#user-input::placeholder { color: var(--t3); }
-
-.ui-layer[data-theme="light"] #user-input {
-  color: #1f2937;
-}
-
-.ui-layer[data-theme="light"] #user-input::placeholder {
-  color: #9ca3af;
-}
+#user-input::placeholder { color: rgba(255,255,255,.55); }
 
 #send-btn {
   flex-shrink: 0;
@@ -508,8 +516,8 @@ html, body, #root {
   font-weight: 400;
   color: var(--t2);
   background: rgba(255,255,255,.06);
-  backdrop-filter: blur(16px) saturate(180%);
-  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  backdrop-filter: blur(42px) saturate(180%);
+  -webkit-backdrop-filter: blur(42px) saturate(180%);
   border: 1px solid rgba(255,255,255,.13);
   border-radius: 999px;
   padding: 8px 14px;
@@ -531,8 +539,9 @@ html, body, #root {
 .ui-layer[data-adaptive="bright"] .suggestion-chip { background: rgba(255,255,255,.4); border-color: rgba(255,255,255,.6); box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 2px 12px rgba(0,0,0,.08); }
 .ui-layer[data-theme="light"] .suggestion-chip:hover,
 .ui-layer[data-adaptive="bright"] .suggestion-chip:hover { color: #1f2937; background: rgba(255,255,255,.55); }
-.ui-layer[data-adaptive="dim"] .suggestion-chip { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.13); box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 2px 12px rgba(0,0,0,.25); }
-.ui-layer[data-adaptive="dim"] .suggestion-chip:hover { color: var(--t1); background: rgba(var(--o-mid), .14); }
+.ui-layer[data-adaptive="dim"] .suggestion-chip { background: linear-gradient(rgba(10,14,20,.25), rgba(10,14,20,.25)), rgba(255,255,255,.12); border-color: rgba(255,255,255,.16); text-shadow: 0 1px 3px rgba(0,0,0,.5); box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 2px 12px rgba(0,0,0,.25); }
+.ui-layer[data-adaptive="dim"] .suggestion-chip:hover { color: var(--t1); background: linear-gradient(rgba(10,14,20,.2), rgba(10,14,20,.2)), rgba(var(--o-mid), .18); }
+.ui-layer[data-adaptive="bright"] .suggestion-chip { text-shadow: 0 1px 2px rgba(255,255,255,.4); }
 
 /* Honor reduced-motion: keep the UI still for users who ask for it (canvas
    background is unaffected — this only tames CSS transitions/animations). */
