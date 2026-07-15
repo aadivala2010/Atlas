@@ -183,6 +183,21 @@ html, body, #root {
   gap: 10px;
 }
 
+.mic-status {
+  font-size: 11px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--t2);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255,255,255,.07);
+  border: 1px solid rgba(255,255,255,.14);
+}
+.mic-status:empty { display: none; }
+.mic-status.mic-failed { color: #ff8a8a; border-color: rgba(255,138,138,.4); background: rgba(255,138,138,.12); }
+.mic-status.mic-recording,
+.mic-status.mic-transcribing { color: var(--a-light); border-color: var(--a-mid); }
+
 .ctl-btn {
   width: 38px; height: 38px;
   display: grid; place-items: center;
