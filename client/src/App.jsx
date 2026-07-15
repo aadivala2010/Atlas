@@ -76,6 +76,7 @@ const SUGGESTION_POOL = [
 const WAKE_RE = /\bhey,?\s*(atlas|at\s?las|atlus|adlas)\b/i
 const EXIT_VOICE_RE = /\b(go\s+)?back\s+to\s+chat(\s+mode)?\b|\bexit\s+voice(\s+mode)?\b/i
 const SPEECH_RMS = 0.015       // getFloatTimeDomainData RMS threshold that counts as "talking"
+const ATTACK_SUSTAIN_MS = 150  // speech must hold this long from idle before a recording actually starts — filters out keyboard/mouse click transients, which the rAF loop now samples at full rate (backgroundThrottling:false) and would otherwise turn into a full recording+Whisper cycle per click
 const SILENCE_MS = 900         // trailing silence that ends an utterance — the biggest lever on perceived response latency; too low risks cutting off a mid-sentence pause
 const MAX_UTTERANCE_MS = 15000 // hard cap so a stuck-open mic can't record forever
 const BARGE_SUSTAIN_MS = 300   // speech must hold this long over Atlas's own TTS to count as a real interruption, not an echo blip
@@ -208,6 +209,7 @@ function App() {
   const recordingStartRef = useRef(0)
   const silenceStartRef = useRef(null)
   const bargeStartRef = useRef(null)
+  const attackStartRef = useRef(null)
   const followupTimerRef = useRef(null)
   const justWokeRef = useRef(false)    // true for exactly the next utterance after a bare "hey Atlas" — skip the directed-at-Atlas classifier, it's unambiguous
 
@@ -554,10 +556,16 @@ function App() {
     const phase = phaseRef.current
     if (phase === 'idle') {
       if (rms > SPEECH_RMS) {
-        startRecorder()
-        recordingStartRef.current = now
-        silenceStartRef.current = null
-        setPhase('recording')
+        if (attackStartRef.current === null) attackStartRef.current = now
+        else if (now - attackStartRef.current >= ATTACK_SUSTAIN_MS) {
+          startRecorder()
+          recordingStartRef.current = attackStartRef.current
+          silenceStartRef.current = null
+          attackStartRef.current = null
+          setPhase('recording')
+        }
+      } else {
+        attackStartRef.current = null
       }
       return
     }
