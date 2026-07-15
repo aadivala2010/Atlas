@@ -209,6 +209,7 @@ function App() {
   const silenceStartRef = useRef(null)
   const bargeStartRef = useRef(null)
   const followupTimerRef = useRef(null)
+  const justWokeRef = useRef(false)    // true for exactly the next utterance after a bare "hey Atlas" — skip the directed-at-Atlas classifier, it's unambiguous
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -448,6 +449,7 @@ function App() {
     stopSpeaking()
     voiceAbortRef.current?.abort()
     voiceModeRef.current = false
+    justWokeRef.current = false
     setVoiceMode(false)
     setPhase('idle')
   }
@@ -526,14 +528,16 @@ function App() {
         voiceModeRef.current = true
         setVoiceMode(true)
         const rest = transcript.slice(m.index + m[0].length).replace(/^[,.\s]+/, '').trim()
-        if (!rest) { setPhase('idle'); return }
+        if (!rest) { justWokeRef.current = true; setPhase('idle'); return }
         await runVoiceCommand(rest, turn)
         return
       }
 
       if (EXIT_VOICE_RE.test(transcript)) { exitVoiceMode(); return }
       if (transcript.length < 2) { setPhase('idle'); return } // empty/noise — keep listening
-      const directed = await classifyDirected(transcript)
+      const skipClassifier = justWokeRef.current
+      justWokeRef.current = false
+      const directed = skipClassifier || await classifyDirected(transcript)
       if (turnIdRef.current !== turn) return
       if (!directed) { setPhase('idle'); return } // sounded like it was meant for someone else — keep listening, don't run it
       await runVoiceCommand(transcript, turn)
@@ -597,6 +601,7 @@ function App() {
         if (cancelled) { stream.getTracks().forEach(t => t.stop()); return }
         micStreamRef.current = stream
         const ctx = new (window.AudioContext || window.webkitAudioContext)()
+        if (ctx.state === 'suspended') ctx.resume()
         const analyser = ctx.createAnalyser()
         analyser.fftSize = 1024
         ctx.createMediaStreamSource(stream).connect(analyser)

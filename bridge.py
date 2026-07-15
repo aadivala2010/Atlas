@@ -535,10 +535,29 @@ async def tts(text: str, voice: str = "en-US-GuyNeural", rate: str = "+25%"):
 # ── Speech-to-text (wake word + voice commands) ───────────────────────────────
 # base.en over tiny.en: real mic audio (vs. clean synthetic test clips) showed
 # tiny.en badly mis-hearing the "Atlas" wake word (e.g. "happiness", "Netflix").
-# The 2s silence gate before an utterance is even sent already sets the latency
-# floor, so base.en's extra ~1-1.5s of transcribe time is a fair trade for
-# actually recognizing the wake phrase.
+# The 900ms silence gate before an utterance is even sent already sets the
+# latency floor, so base.en's extra ~1-1.5s of transcribe time is a fair trade
+# for actually recognizing the wake phrase.
 _whisper_model = WhisperModel("base.en", device="cpu", compute_type="int8")
+
+def _warm_up_whisper():
+    """First inference is slower than steady-state — eat that cost now on a
+    background thread instead of on the first real wake word."""
+    import numpy as np
+    try:
+        segments, _ = _whisper_model.transcribe(np.zeros(8000, dtype=np.float32), language="en", beam_size=1)
+        list(segments)
+    except Exception:
+        pass
+
+threading.Thread(target=_warm_up_whisper, daemon=True).start()
+
+def _transcribe_sync(audio_bytes: bytes) -> str:
+    segments, _ = _whisper_model.transcribe(
+        io.BytesIO(audio_bytes), language="en", beam_size=1, vad_filter=True,
+        initial_prompt="Hey Atlas, open Netflix.",
+    )
+    return " ".join(seg.text for seg in segments).strip()
 
 @app.post("/api/stt")
 async def stt(request: Request):
@@ -546,11 +565,11 @@ async def stt(request: Request):
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="No audio data")
     try:
-        segments, _ = _whisper_model.transcribe(
-            io.BytesIO(audio_bytes), language="en", beam_size=1, vad_filter=True,
-            initial_prompt="Hey Atlas, open Netflix.",
-        )
-        text = " ".join(seg.text for seg in segments).strip()
+        # Whisper is CPU-bound and synchronous — run off the event loop so a
+        # transcription (~1-1.5s) doesn't freeze every other bridge request
+        # (agent chat, TTS) while it runs. Chat mode fires one of these per
+        # stray noise above the VAD threshold, so this was stalling often.
+        text = await asyncio.to_thread(_transcribe_sync, audio_bytes)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"whisper failed: {e}")
     return {"text": text}

@@ -195,6 +195,11 @@ async function createWallpaperWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      // Voice mode's wake-word VAD runs on requestAnimationFrame — without
+      // this, Chromium throttles rAF to ~1fps whenever another window covers
+      // this one, which is the normal case for a desktop-wallpaper window.
+      // At that rate "hey Atlas" falls between frames and never registers.
+      backgroundThrottling: false,
     },
   })
 
@@ -271,6 +276,13 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
+  // Windows can mark this window occluded (and Chromium throttles its
+  // rAF loop, which voice mode's wake-word VAD runs on) even after
+  // backgroundThrottling:false below — this is the known upstream gap.
+  // Belt-and-suspenders: disable native occlusion detection outright.
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
+
+
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
