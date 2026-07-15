@@ -169,6 +169,8 @@ _transcript: list[dict] = []       # plain {role, text, channel, ts} for UIs to 
 _pending: dict | None = None       # {"type":"confirm","action","data","desc"} | {"type":"build","capability"}
 _lock = asyncio.Lock()
 _status = {"busy": False, "tool": ""}
+_current_task: "asyncio.Task | None" = None  # the turn holding _lock, so esc-esc can cancel it
+_bg_tasks: set = set()             # strong refs to fire-and-forget tasks (asyncio only holds weak ones)
 
 MAX_TOOL_DEPTH = 8
 AGENT_TIMEOUT_SECONDS = 120
@@ -187,6 +189,19 @@ def is_affirmative(text: str) -> bool:
 
 def get_status() -> dict:
     return dict(_status)
+
+
+async def cancel_current() -> bool:
+    """Cancel the in-flight turn so its _lock is released immediately — esc-esc
+    on the client hits this. Without it, an abandoned turn (client aborted the
+    fetch, but FastAPI keeps running the handler) holds the lock for up to
+    AGENT_TIMEOUT_SECONDS and the next message blocks behind it. The Gemini
+    worker thread may run to its own timeout, but the lock frees now."""
+    t = _current_task
+    if t is not None and not t.done():
+        t.cancel()
+        return True
+    return False
 
 
 def get_transcript() -> list[dict]:
@@ -375,8 +390,9 @@ def _slice_history(history: list[dict]) -> list[dict]:
 # ── Entry point ──────────────────────────────────────────────────────────────
 async def handle_message(text: str, channel: str) -> dict:
     """The one thing every channel calls. Returns {"text", "pending", "tools_used"}."""
-    global _pending, _history
+    global _pending, _history, _current_task
     async with _lock:
+        _current_task = asyncio.current_task()
         _status["busy"] = True
         try:
             text = (text or "").strip()
@@ -429,16 +445,20 @@ async def handle_message(text: str, channel: str) -> dict:
 
             _record("ai", text_out, channel)
 
-            try:
-                plain_turns = [
-                    {"role": "Aadi" if t["role"] == "user" else "Atlas", "text": t["text"]}
-                    for t in _transcript[-4:]
-                ]
-                await asyncio.to_thread(extract_facts, plain_turns)
-            except Exception as exc:
-                print(f"[agent] extract_facts failed (reply already sent): {exc}")
+            # Fact extraction is a SECOND full LLM round-trip and the reply is
+            # already final — don't make Aadi wait for it, and don't hold _lock
+            # (which blocks his next message) while it runs. Fire and forget; it
+            # only touches the memory JSON, not this turn's reply or history.
+            plain_turns = [
+                {"role": "Aadi" if t["role"] == "user" else "Atlas", "text": t["text"]}
+                for t in _transcript[-4:]
+            ]
+            bg = asyncio.create_task(asyncio.to_thread(extract_facts, plain_turns))
+            _bg_tasks.add(bg)
+            bg.add_done_callback(_bg_tasks.discard)
 
             return {"text": text_out, "pending": pending, "tools_used": tools_used}
         finally:
+            _current_task = None
             _status["busy"] = False
             _status["tool"] = ""

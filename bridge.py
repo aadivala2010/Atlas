@@ -2387,6 +2387,12 @@ async def agent_clear():
     await agent.clear_history()
     return {"ok": True}
 
+@app.post("/api/agent/cancel")
+async def agent_cancel():
+    """esc-esc: cancel the in-flight turn so the next message isn't blocked
+    behind an abandoned one holding the agent lock."""
+    return {"cancelled": await agent.cancel_current()}
+
 if __name__ == "__main__":
     import uvicorn
     print("ATLAS Bridge starting on http://localhost:5000")

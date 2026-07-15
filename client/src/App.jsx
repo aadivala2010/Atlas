@@ -22,6 +22,7 @@ const AGENT_CHAT_URL = `${BRIDGE_BASE}/api/agent/chat`
 const AGENT_STATUS_URL = `${BRIDGE_BASE}/api/agent/status`
 const AGENT_HISTORY_URL = `${BRIDGE_BASE}/api/agent/history`
 const AGENT_CLEAR_URL = `${BRIDGE_BASE}/api/agent/clear`
+const AGENT_CANCEL_URL = `${BRIDGE_BASE}/api/agent/cancel`
 
 // Inline Lucide-style icons (single stroke, currentColor) — sized via CSS. No
 // emoji as icons, one consistent icon family, per the design guidelines.
@@ -78,6 +79,13 @@ const SPEECH_RMS = 0.015       // getFloatTimeDomainData RMS threshold that coun
 const SILENCE_MS = 900         // trailing silence that ends an utterance — the biggest lever on perceived response latency; too low risks cutting off a mid-sentence pause
 const MAX_UTTERANCE_MS = 15000 // hard cap so a stuck-open mic can't record forever
 const BARGE_SUSTAIN_MS = 300   // speech must hold this long over Atlas's own TTS to count as a real interruption, not an echo blip
+const FOLLOWUP_MS = 8000       // Alexa/Siri-style follow-up window — no new utterance within this long after a reply (or after the wake word alone) and voice mode re-arms, requiring "hey Atlas" again. Keeps ambient conversation with other people from being sent as commands.
+// Follow-up utterances have no wake word to disambiguate them, so before running
+// one as a command, ask the model itself whether it was actually meant for
+// Atlas. Reuses the existing /api/llm proxy (same gemini-3.1-flash-lite) — no
+// new model, no new endpoint. The wake-word-prefixed utterance that opens voice
+// mode is unambiguous and skips this check.
+const DIRECTED_CHECK_PROMPT = 'You are a binary filter for a hands-free voice assistant named Atlas. The user is in a follow-up window after talking to Atlas: they may be continuing to address Atlas, or they may have turned to talk to someone else in the room. Given ONLY the transcript below, reply with exactly one word: YES if it reads as a command or question meant for Atlas, NO if it reads like conversation with another person. If genuinely ambiguous, answer YES.'
 
 // Fisher-Yates — a fresh order per app launch so even the groupings vary.
 const shuffled = (arr) => {
@@ -200,6 +208,7 @@ function App() {
   const recordingStartRef = useRef(0)
   const silenceStartRef = useRef(null)
   const bargeStartRef = useRef(null)
+  const followupTimerRef = useRef(null)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -285,6 +294,11 @@ function App() {
           abortRef.current.abort()
           abortRef.current = null
         }
+        // Aborting the fetch only drops OUR side; the server keeps running the
+        // turn and holding the agent lock, so the next message would block
+        // behind it. Tell the server to cancel so the lock frees now.
+        genRef.current++
+        fetch(AGENT_CANCEL_URL, { method: 'POST' }).catch(() => {})
         setIsProcessing(false)
         setToolStatus('')
       } else {
@@ -392,7 +406,16 @@ function App() {
   }
 
   // ── Voice mode ──────────────────────────────────────────────────────────
-  const setPhase = (p) => { phaseRef.current = p }
+  // Re-arms the wake word whenever voice mode goes quiet for FOLLOWUP_MS — an
+  // active recording (or a chat-mode idle, where voiceModeRef is false) clears
+  // it instead. Mirrors Alexa/Siri follow-up mode.
+  const setPhase = (p) => {
+    phaseRef.current = p
+    clearTimeout(followupTimerRef.current)
+    if (p === 'idle' && voiceModeRef.current) {
+      followupTimerRef.current = setTimeout(() => { if (voiceModeRef.current) exitVoiceMode() }, FOLLOWUP_MS)
+    }
+  }
 
   const startRecorder = () => {
     chunksRef.current = []
@@ -464,6 +487,28 @@ function App() {
     }
   }
 
+  // Fails open (treats as directed at Atlas) on any error — a dropped classifier
+  // call should degrade to old behavior, not silently eat a real command.
+  const classifyDirected = async (transcript) => {
+    try {
+      const res = await fetch(`${BRIDGE_BASE}/api/llm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system: DIRECTED_CHECK_PROMPT,
+          messages: [{ role: 'user', content: transcript }],
+          use_tools: false,
+          temperature: 0,
+          max_tokens: 5,
+        }),
+      })
+      const data = await res.json()
+      return !/^\s*no\b/i.test(data.message?.content || '')
+    } catch {
+      return true
+    }
+  }
+
   // Runs after every captured utterance, in both chat mode (wake-word check
   // only — nothing else is ever sent anywhere) and voice mode (real commands).
   const handleUtterance = async (blob) => {
@@ -488,6 +533,9 @@ function App() {
 
       if (EXIT_VOICE_RE.test(transcript)) { exitVoiceMode(); return }
       if (transcript.length < 2) { setPhase('idle'); return } // empty/noise — keep listening
+      const directed = await classifyDirected(transcript)
+      if (turnIdRef.current !== turn) return
+      if (!directed) { setPhase('idle'); return } // sounded like it was meant for someone else — keep listening, don't run it
       await runVoiceCommand(transcript, turn)
     } catch {
       if (turnIdRef.current === turn) setPhase('idle')
