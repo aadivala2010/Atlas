@@ -8,6 +8,7 @@ import email as email_lib
 import imaplib
 import json
 import os
+import re
 import time
 import uuid
 from datetime import date, datetime, timedelta
@@ -34,6 +35,23 @@ LANCASTER_LAT = 40.04
 LANCASTER_LON = -76.31
 BRAIN_LOOKAHEAD_DAYS = 3           # only wake the AI brain if something is happening within 3 days
 MIN_EXTRACT_LENGTH = 25            # skip fact extraction on tiny messages like "lol"
+
+# extract_facts fires a full LLM call on EVERY message this long, but almost all
+# chatter/commands ("open spotify", "what's the weather") hold nothing worth
+# remembering. Only spend the call when the message plausibly mentions a plan,
+# date, event, or stated preference — the only things extract_facts saves.
+# ponytail: keyword gate, a rare casual preference ("I love the A350") slips
+# through unremembered; widen the pattern if that turns out to matter.
+_MEMORABLE = re.compile(
+    r"\b(remember|remind|don'?t forget|note that|"
+    r"flight|fly(ing)?|trip|travel|vacation|visit|airport|hotel|book(ed|ing)?|"
+    r"appointment|meeting|interview|deadline|due|exam|test|event|party|reservation|"
+    r"tomorrow|tonight|today|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"favorite|favourite|prefer|i love|i like|i hate|i always|i usually|i'?m going|i will|i plan|"
+    r"next week|next month|at \d|on the \d|\d\s?(am|pm)|\d/\d)\b",
+    re.IGNORECASE,
+)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 # Cheapest Flash-class model the project's key already uses (telegram_relay.py
@@ -174,6 +192,10 @@ def extract_facts(recent_messages: list[dict]) -> None:
 
         aadi_msgs = [m for m in recent_messages if m.get("role") == "Aadi"]
         if not aadi_msgs or len(aadi_msgs[-1].get("text", "")) < MIN_EXTRACT_LENGTH:
+            return
+        # Skip the LLM call entirely unless the message looks like it holds
+        # something durable — saves a full Gemini call on ordinary chatter/commands.
+        if not _MEMORABLE.search(aadi_msgs[-1].get("text", "")):
             return
 
         mem = load_memory()
