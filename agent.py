@@ -162,6 +162,10 @@ TOOLS = [
     _fn("open_studying_session", "Open the studying workspace: the Education folder, Schoology, and Google Docs. Use whenever Aadi says he wants to study, do homework, do schoolwork, etc. — even loosely phrased. Takes no arguments."),
 ]
 
+# Tools whose bridge.py result is already a short, spoken-ready confirmation
+# with no data for the model to interpret — safe to speak as-is (see _run_loop).
+_QUICK_CONFIRM_TOOLS = {"system_control", "media_control", "notification"}
+
 
 # ── Shared state — ONE conversation, not one per channel ───────────────────────
 _history: list[dict] = []          # OpenAI-style messages sent to the LLM
@@ -359,6 +363,13 @@ async def _run_loop(history: list[dict], depth: int, use_tools: bool, start_time
             content = content[:TOOL_RESULT_SEND_CAP] + "... [truncated]"
         new_history.append({"role": "tool", "tool_call_id": c.get("id", ""), "name": name, "content": content})
     _status["tool"] = ""
+
+    # Single-call, non-error, fire-and-forget confirmations (volume/media/toast)
+    # already return a short spoken-ready message from bridge.py — speaking it
+    # directly skips a second full Gemini round-trip that would otherwise just
+    # rephrase "Volume set to 30%" into itself, halving latency on these.
+    if len(calls) == 1 and name in _QUICK_CONFIRM_TOOLS and not content.startswith("ERROR"):
+        return clean_text(content), new_history, None
 
     return await _run_loop(new_history, depth + 1, True, start_time, system_text, tools_used)
 
