@@ -104,10 +104,8 @@ html, body, #root {
   flex: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 20px;
   min-height: 0;
   overflow: hidden;
-  padding: 86px 24px 24px 100px;
 }
 
 /* Both columns fade in together on load — opacity only, no scale/zoom */
@@ -117,23 +115,17 @@ html, body, #root {
 }
 
 /* ─── CHAT COLUMN ─── */
+/* Full-bleed, no panel frame. The header bar is gone, so the brand pill (top)
+   and dock (left) float directly over this column — the padding here is only
+   what keeps message text out from under them. */
 #chat-column {
   display: flex;
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  padding: 18px 0 0;
-  background: rgba(255,255,255,.05);
-  backdrop-filter: blur(46px) saturate(160%);
-  -webkit-backdrop-filter: blur(46px) saturate(160%);
-  border: 1px solid rgba(255,255,255,.12);
-  border-radius: 28px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 26px 70px rgba(0,0,0,.4);
+  padding: 72px 0 0 72px;
   animation: appFadeIn 0.7s ease both;
 }
-.ui-layer[data-theme="light"] #chat-column,
-.ui-layer[data-adaptive="bright"] #chat-column { background: rgba(255,255,255,.35); border-color: rgba(255,255,255,.55); box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 26px 60px rgba(0,0,0,.14); }
-.ui-layer[data-adaptive="dim"] #chat-column { background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.12); box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 26px 70px rgba(0,0,0,.4); }
 
 /* Soft blur where scrolled messages get cut off at the top edge —
    confined to the padding gap above the first message so live text
@@ -141,8 +133,8 @@ html, body, #root {
 #chat-column::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
+  top: 56px;
+  left: 72px;
   right: 0;
   height: 16px;
   z-index: 2;
@@ -534,17 +526,7 @@ html, body, #root {
 #robot-column {
   position: relative;
   overflow: hidden;
-  background: rgba(255,255,255,.04);
-  backdrop-filter: blur(30px) saturate(140%);
-  -webkit-backdrop-filter: blur(30px) saturate(140%);
-  border: 1px solid rgba(255,255,255,.12);
-  border-radius: 28px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 26px 70px rgba(0,0,0,.4);
-  animation: appFadeIn 0.7s ease both;
 }
-.ui-layer[data-theme="light"] #robot-column,
-.ui-layer[data-adaptive="bright"] #robot-column { background: rgba(255,255,255,.28); border-color: rgba(255,255,255,.5); box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 26px 60px rgba(0,0,0,.14); }
-.ui-layer[data-adaptive="dim"] #robot-column { background: rgba(255,255,255,.04); border-color: rgba(255,255,255,.12); box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 26px 70px rgba(0,0,0,.4); }
 
 /* Render surface fills the column. */
 .robot-stage {
