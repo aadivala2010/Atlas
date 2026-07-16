@@ -101,6 +101,24 @@ def build_system_prompt(prefs_block: str = "") -> str:
     return prompt
 
 
+def _facts_block() -> str:
+    """proactive.py's extract_facts already saves durable facts about Aadi to
+    atlas_memory.json, but until now the chat agent never read them back — it
+    could learn things and then never recall them in conversation. Capped at
+    the newest 30 one-line facts to keep the added prompt cost small."""
+    try:
+        facts = load_memory().get("facts", [])
+    except Exception:
+        return ""
+    today = date.today().isoformat()
+    live = [f["text"] for f in facts if not f.get("expires") or f["expires"] >= today]
+    if not live:
+        return ""
+    live = live[-30:]
+    return ("THINGS YOU KNOW ABOUT AADI (from past conversations — use them naturally, "
+             "never recite this list):\n" + "\n".join("- " + t for t in live))
+
+
 # ── Tool list ────────────────────────────────────────────────────────────────
 # Union of the three previously-separate lists. Telegram/phone now get the
 # same computer-use tools desktop had; that's a deliberate change, not a bug.
@@ -494,6 +512,9 @@ async def handle_message(text: str, channel: str) -> dict:
             if not prefs_block.startswith("SAVED USER PREFERENCES"):
                 prefs_block = ""
             system_text = build_system_prompt(prefs_block)
+            facts_block = await asyncio.to_thread(_facts_block) if use_tools else ""
+            if facts_block:
+                system_text += "\n\n" + facts_block
             if channel == "voice":
                 system_text += "\n\nVOICE MODE: Aadi is speaking to you and will hear this reply read aloud by TTS. Keep it short and conversational, plain spoken sentences only — no markdown, no code blocks, no lists, no emoji; spell out anything that wouldn't make sense spoken aloud."
 
