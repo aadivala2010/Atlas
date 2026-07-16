@@ -837,6 +837,11 @@ function App() {
           className="bg-video"
           src={`${import.meta.env.BASE_URL}live-bg/${WALLPAPERS[wallpaper]}`}
           autoPlay loop muted playsInline
+          // Belt-and-suspenders: the native `loop` attribute has been
+          // observed not restarting these files in Electron's Chromium —
+          // 'ended' never fires at all for a video actually honoring loop,
+          // so this only ever kicks in when native loop silently failed.
+          onEnded={(e) => { const v = e.currentTarget; v.currentTime = 0; v.play().catch(() => {}) }}
         />
       </div>
 
