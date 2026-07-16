@@ -45,9 +45,11 @@ const ICONS = {
   waterfall: <Svg><path d="M12 3c-4 5-7 8.5-7 12a7 7 0 0 0 14 0c0-3.5-3-7-7-12z" /></Svg>,
   mountain: <Svg><path d="M3 20 9 8l4 6 3-4 5 10z" /></Svg>,
   vortex: <Svg><circle cx="12" cy="12" r="3" /><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(-25 12 12)" /><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(25 12 12)" /></Svg>,
+  mic: <Svg><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="23" /><line x1="8" y1="23" x2="16" y2="23" /></Svg>,
+  sliders: <Svg><line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" /><line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" /><line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" /><line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" /></Svg>,
 }
 
-// Icon + label shown per WALLPAPERS index on the header's wallpaper-cycle button.
+// Icon + label shown per WALLPAPERS index in the Control Center's wallpaper picker.
 const WALLPAPER_META = [
   { icon: 'waterfall', label: 'Waterfall' },
   { icon: 'mountain', label: 'Mount Fuji' },
@@ -187,6 +189,7 @@ function App() {
   const [suggPool] = useState(() => shuffled(SUGGESTION_POOL)) // fixed random order for this session
   const [suggStart, setSuggStart] = useState(0)                // window offset, advances on a timer
   const [pendingAction, setPendingAction] = useState(null)     // {type:'confirm',desc} | {type:'build',capability} — echoed straight from the server, no local approve/deny logic
+  const [showControls, setShowControls] = useState(false)      // Control Center overlay panel (theme/wallpaper/weather), opened from the dock
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
@@ -815,8 +818,7 @@ function App() {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() }
   }
 
-  // Header toggles — expose the wallpaper cycler + whether Atlas speaks replies (TTS output).
-  const cycleWallpaper = () => setWallpaper(w => (w + 1) % WALLPAPERS.length)
+  // Whether Atlas speaks replies (TTS output) — toggled from the dock.
   const toggleVoice = () => { if (voiceEnabled) stopSpeaking(); setVoiceEnabled(v => !v) }
 
   const showSuggestions = messages.length <= 1 && !isProcessing
@@ -846,30 +848,67 @@ function App() {
       </div>
 
       <div className="ui-layer" data-theme={theme} data-adaptive={bgBright ? 'bright' : 'dim'} data-wallpaper={wallpaper}>
-        <header id="app-header">
-          <div className="brand">
-            <span className="brand-name">ATLAS</span>
+        <div className="brand-pill">
+          <span className="brand-name">ATLAS</span>
+        </div>
+
+        <nav className="dock" aria-label="Atlas controls">
+          <button
+            className={`dock-btn ${voiceMode ? 'active' : ''}`}
+            onClick={toggleVoiceMode}
+            title={voiceMode ? 'Exit voice mode (Shift+Tab+V)' : 'Voice mode (Shift+Tab+V)'}
+            aria-label={voiceMode ? 'Exit voice mode' : 'Enter voice mode'}
+            aria-pressed={voiceMode}
+          >{ICONS.mic}</button>
+          <button
+            className={`dock-btn ${voiceEnabled ? 'active' : ''}`}
+            onClick={toggleVoice}
+            title={voiceEnabled ? 'Spoken replies on' : 'Spoken replies off'}
+            aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'}
+            aria-pressed={voiceEnabled}
+          >{voiceEnabled ? ICONS.volume : ICONS.volumeOff}</button>
+          <div className="dock-sep" />
+          <button
+            className={`dock-btn ${showControls ? 'active' : ''}`}
+            onClick={() => setShowControls(v => !v)}
+            title="Control Center"
+            aria-label="Toggle Control Center"
+            aria-pressed={showControls}
+          >{ICONS.sliders}</button>
+        </nav>
+
+        {showControls && (
+          <div className="control-center">
+            <div className="cc-header">
+              <span>Control Center</span>
+              <button className="cc-close" onClick={() => setShowControls(false)} aria-label="Close Control Center">×</button>
+            </div>
+            <div className="cc-row">
+              <span className="cc-label">Appearance</span>
+              <div className="cc-seg">
+                <button className={theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}>Dark</button>
+                <button className={theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}>Light</button>
+              </div>
+            </div>
+            <div className="cc-row">
+              <span className="cc-label">Wallpaper</span>
+              <div className="cc-wallpapers">
+                {WALLPAPER_META.map((w, i) => (
+                  <button key={w.label} className={`cc-wp ${wallpaper === i ? 'active' : ''}`} onClick={() => setWallpaper(i)}>
+                    {ICONS[w.icon]}<span>{w.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="cc-row">
+              <span className="cc-label">Weather · Lancaster, PA</span>
+              <div className="cc-weather-val">
+                {weather && !weather.error ? WX[weather.icon] : WX.cloudy}
+                <span>{weather && !weather.error ? `${weather.tempF}°F · ${weather.label}` : 'Unavailable'}</span>
+              </div>
+            </div>
           </div>
-          <div className="header-controls">
-            <button
-              className={`ctl-btn ${voiceEnabled ? 'active' : ''}`}
-              onClick={toggleVoice}
-              title={voiceEnabled ? 'Spoken replies on' : 'Spoken replies off'}
-              aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'}
-              aria-pressed={voiceEnabled}
-            >{voiceEnabled ? ICONS.volume : ICONS.volumeOff}</button>
-            <button
-              className="ctl-btn"
-              onClick={cycleWallpaper}
-              title={`Wallpaper: ${WALLPAPER_META[wallpaper].label} (click to cycle)`}
-              aria-label="Cycle wallpaper"
-            >{ICONS[WALLPAPER_META[wallpaper].icon]}</button>
-          </div>
-          <div className="wx-widget" title={weather && !weather.error ? `${weather.label} in Lancaster, PA` : 'Lancaster, PA weather'}>
-            <div className="wx-icon">{weather && !weather.error ? WX[weather.icon] : WX.cloudy}</div>
-            <div className="wx-temp">{weather && !weather.error ? `${weather.tempF}°F` : '—°'}</div>
-          </div>
-        </header>
+        )}
         <div id="main">
           {/* Left: Chat */}
           <div id="chat-column">

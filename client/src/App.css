@@ -104,8 +104,10 @@ html, body, #root {
   flex: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
+  gap: 20px;
   min-height: 0;
   overflow: hidden;
+  padding: 86px 24px 24px 100px;
 }
 
 /* Both columns fade in together on load — opacity only, no scale/zoom */
@@ -121,8 +123,17 @@ html, body, #root {
   position: relative;
   overflow: hidden;
   padding: 18px 0 0;
+  background: rgba(255,255,255,.05);
+  backdrop-filter: blur(46px) saturate(160%);
+  -webkit-backdrop-filter: blur(46px) saturate(160%);
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 28px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 26px 70px rgba(0,0,0,.4);
   animation: appFadeIn 0.7s ease both;
 }
+.ui-layer[data-theme="light"] #chat-column,
+.ui-layer[data-adaptive="bright"] #chat-column { background: rgba(255,255,255,.35); border-color: rgba(255,255,255,.55); box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 26px 60px rgba(0,0,0,.14); }
+.ui-layer[data-adaptive="dim"] #chat-column { background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.12); box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 26px 70px rgba(0,0,0,.4); }
 
 /* Soft blur where scrolled messages get cut off at the top edge —
    confined to the padding gap above the first message so live text
@@ -142,22 +153,27 @@ html, body, #root {
   -webkit-mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.5) 55%, transparent 100%);
 }
 
-/* ─── HEADER (full-width top bar) ─── */
-#app-header {
-  position: relative;
-  flex-shrink: 0;
+/* ─── BRAND PILL (top-left floating) ─── */
+.brand-pill {
+  position: absolute;
+  top: 20px;
+  left: 24px;
+  z-index: 5;
   display: flex;
   align-items: center;
-  width: 100%;
-  padding: 16px 26px;
+  padding: 11px 20px;
+  background: rgba(255,255,255,.08);
+  backdrop-filter: blur(42px) saturate(180%);
+  -webkit-backdrop-filter: blur(42px) saturate(180%);
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 10px 30px rgba(0,0,0,.35);
   animation: appFadeIn 0.7s ease both;
 }
 
-.brand { display: flex; align-items: center; gap: 12px; }
-
 .brand-name {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: .32em;
   color: var(--t1);
@@ -172,88 +188,120 @@ html, body, #root {
 .ui-layer[data-adaptive="dim"] .brand-name,
 .ui-layer[data-adaptive="dim"] .msg-who { text-shadow: 0 1px 3px rgba(0,0,0,.5); }
 
-/* The two controls are centered on the SCREEN, independent of the logo. */
-.header-controls {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
+.ui-layer[data-theme="light"] .brand-pill,
+.ui-layer[data-adaptive="bright"] .brand-pill { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 10px 26px rgba(0,0,0,.12); }
+.ui-layer[data-adaptive="dim"] .brand-pill { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 10px 30px rgba(0,0,0,.35); }
 
-.ctl-btn {
-  width: 38px; height: 38px;
-  display: grid; place-items: center;
+/* ─── DOCK (visionOS-style floating control dock, left edge) ─── */
+.dock {
+  position: absolute;
+  top: 50%;
+  left: 22px;
+  transform: translateY(-50%);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 9px;
   background: rgba(255,255,255,.07);
   backdrop-filter: blur(42px) saturate(180%);
   -webkit-backdrop-filter: blur(42px) saturate(180%);
   border: 1px solid rgba(255,255,255,.14);
-  border-radius: 12px;
+  border-radius: 26px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 14px 44px rgba(0,0,0,.4);
+  animation: appFadeIn 0.7s ease both;
+}
+
+.dock-sep { width: 20px; height: 1px; background: rgba(255,255,255,.14); margin: 2px 0; }
+
+.dock-btn {
+  width: 40px; height: 40px;
+  display: grid; place-items: center;
+  background: transparent;
+  border: none;
+  border-radius: 14px;
   color: var(--t2);
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3);
-  transition: color .18s, border-color .18s, background .18s, box-shadow .18s, transform .15s var(--e2);
+  transition: color .18s, background .18s, transform .15s var(--e2), box-shadow .18s;
 }
-.ctl-btn svg { width: 18px; height: 18px; }
-.ctl-btn:hover { color: var(--t1); border-color: rgba(255,255,255,.26); background: rgba(255,255,255,.12); transform: translateY(-1px) scale(1.04); }
-.ctl-btn:focus-visible { outline: none; border-color: var(--a-mid); box-shadow: 0 0 0 3px var(--a-soft); }
-.ctl-btn.active {
+.dock-btn svg { width: 19px; height: 19px; }
+.dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); transform: scale(1.08); }
+.dock-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--a-soft); }
+.dock-btn.active {
   color: var(--a-light);
-  border-color: var(--a-mid);
-  background: rgba(var(--o-mid), .18);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 0 0 1px var(--a-dim), 0 2px 18px var(--a-dim);
+  background: rgba(var(--o-mid), .22);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 0 0 1px var(--a-dim), 0 2px 16px var(--a-dim);
 }
 
-.ui-layer[data-theme="light"] .ctl-btn,
-.ui-layer[data-adaptive="bright"] .ctl-btn { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.12); }
-.ui-layer[data-theme="light"] .ctl-btn:hover,
-.ui-layer[data-adaptive="bright"] .ctl-btn:hover { color: #1f2937; background: rgba(255,255,255,.6); }
+.ui-layer[data-theme="light"] .dock,
+.ui-layer[data-adaptive="bright"] .dock { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 14px 36px rgba(0,0,0,.12); }
+.ui-layer[data-theme="light"] .dock-btn:hover,
+.ui-layer[data-adaptive="bright"] .dock-btn:hover { color: #1f2937; background: rgba(255,255,255,.4); }
+.ui-layer[data-adaptive="dim"] .dock { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 14px 44px rgba(0,0,0,.4); }
+.ui-layer[data-adaptive="dim"] .dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); }
 
-/* Actual video brightness wins over the manual theme — force the dark-chrome
-   look back when the wallpaper is dark even if the app theme is "light". */
-.ui-layer[data-adaptive="dim"] .ctl-btn { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3); }
-.ui-layer[data-adaptive="dim"] .ctl-btn:hover { color: var(--t1); background: rgba(255,255,255,.12); }
-
-/* ─── WEATHER WIDGET (top-right; sized to match the 2-button cluster:
-   height = one button (38px), width = both buttons + gap (86px)) ─── */
-.wx-widget {
-  margin-left: auto;
-  width: 86px;
-  height: 38px;
-  display: grid;
-  grid-template-columns: 30% 70%;
-  align-items: center;
-  padding: 0 7px;
-  background: rgba(255,255,255,.07);
-  backdrop-filter: blur(42px) saturate(180%);
-  -webkit-backdrop-filter: blur(42px) saturate(180%);
-  border: 1px solid rgba(255,255,255,.14);
-  border-radius: 12px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3);
-}
-.wx-icon { display: grid; place-items: center; }
-.wx-icon svg { width: 20px; height: 20px; }
-.wx-temp {
-  font-family: 'JetBrains Mono', monospace;
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--t1);
-  letter-spacing: .01em;
-  text-align: center;
-}
-.ui-layer[data-theme="light"] .wx-widget,
-.ui-layer[data-adaptive="bright"] .wx-widget { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 4px 18px rgba(0,0,0,.12); }
-.ui-layer[data-adaptive="dim"] .wx-widget { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 4px 18px rgba(0,0,0,.3); }
-
-/* Wallpapers /1 and /2 wash the widget out see-thru — same override as #input-bar / sent bubbles. */
-.ui-layer[data-wallpaper="0"] .wx-widget,
-.ui-layer[data-wallpaper="1"] .wx-widget {
+/* Wallpapers /1 and /2 wash chrome out see-thru — same override pattern as #input-bar / sent bubbles. */
+.ui-layer[data-wallpaper="0"] .dock,
+.ui-layer[data-wallpaper="1"] .dock,
+.ui-layer[data-wallpaper="0"] .brand-pill,
+.ui-layer[data-wallpaper="1"] .brand-pill {
   background: rgba(30,32,38,.55);
   border-color: rgba(255,255,255,.22);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 4px 18px rgba(0,0,0,.4);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 10px 30px rgba(0,0,0,.4);
 }
+
+/* ─── CONTROL CENTER (floating spatial panel, opened from the dock) ─── */
+.control-center {
+  position: absolute;
+  top: 20px;
+  right: 24px;
+  z-index: 6;
+  width: 260px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: rgba(20,22,28,.55);
+  backdrop-filter: blur(48px) saturate(180%);
+  -webkit-backdrop-filter: blur(48px) saturate(180%);
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 22px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 24px 64px rgba(0,0,0,.5);
+  animation: panelPop .22s var(--e2) both;
+}
+@keyframes panelPop {
+  from { opacity: 0; transform: translateY(-6px) scale(.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.ui-layer[data-theme="light"] .control-center,
+.ui-layer[data-adaptive="bright"] .control-center { background: rgba(255,255,255,.7); border-color: rgba(255,255,255,.85); box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 24px 54px rgba(0,0,0,.16); }
+/* Actual video brightness wins over the manual theme, same as .dock/#input-bar:
+   a dark wallpaper forces --t1/--t2/--t3 light, so the panel must stay dark
+   glass or that light text lands on a white surface and disappears. */
+.ui-layer[data-adaptive="dim"] .control-center { background: rgba(20,22,28,.55); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 24px 64px rgba(0,0,0,.5); }
+
+.cc-header { display: flex; align-items: center; justify-content: space-between; }
+.cc-header span { font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--t2); }
+.cc-close { width: 22px; height: 22px; display: grid; place-items: center; background: rgba(255,255,255,.08); border: none; border-radius: 50%; color: var(--t2); cursor: pointer; font-size: 15px; line-height: 1; }
+.cc-close:hover { color: var(--t1); background: rgba(255,255,255,.16); }
+
+.cc-row { display: flex; flex-direction: column; gap: 8px; }
+.cc-label { font-family: 'DM Sans', sans-serif; font-size: 11px; font-weight: 500; color: var(--t3); }
+
+.cc-seg { display: flex; background: rgba(255,255,255,.06); border-radius: 12px; padding: 3px; gap: 3px; }
+.cc-seg button { flex: 1; padding: 7px 0; border: none; border-radius: 9px; background: transparent; color: var(--t2); font-family: 'DM Sans', sans-serif; font-size: 12.5px; cursor: pointer; transition: background .18s, color .18s; }
+.cc-seg button.active { background: rgba(var(--o-mid), .28); color: var(--t1); }
+
+.cc-wallpapers { display: flex; gap: 6px; }
+.cc-wp { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 10px 4px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1); border-radius: 12px; color: var(--t2); cursor: pointer; transition: color .18s, background .18s, border-color .18s; }
+.cc-wp svg { width: 16px; height: 16px; }
+.cc-wp span { font-size: 9.5px; font-family: 'DM Sans', sans-serif; }
+.cc-wp:hover { color: var(--t1); background: rgba(255,255,255,.1); }
+.cc-wp.active { color: var(--a-light); border-color: var(--a-mid); background: rgba(var(--o-mid), .18); }
+
+.cc-weather-val { display: flex; align-items: center; gap: 8px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: var(--t1); }
+.cc-weather-val svg { width: 18px; height: 18px; flex-shrink: 0; }
 
 #messages {
   flex: 1;
@@ -486,7 +534,17 @@ html, body, #root {
 #robot-column {
   position: relative;
   overflow: hidden;
+  background: rgba(255,255,255,.04);
+  backdrop-filter: blur(30px) saturate(140%);
+  -webkit-backdrop-filter: blur(30px) saturate(140%);
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 28px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 26px 70px rgba(0,0,0,.4);
+  animation: appFadeIn 0.7s ease both;
 }
+.ui-layer[data-theme="light"] #robot-column,
+.ui-layer[data-adaptive="bright"] #robot-column { background: rgba(255,255,255,.28); border-color: rgba(255,255,255,.5); box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 26px 60px rgba(0,0,0,.14); }
+.ui-layer[data-adaptive="dim"] #robot-column { background: rgba(255,255,255,.04); border-color: rgba(255,255,255,.12); box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 26px 70px rgba(0,0,0,.4); }
 
 /* Render surface fills the column. */
 .robot-stage {
@@ -500,7 +558,7 @@ html, body, #root {
    the chat panel would just get it cut off. Instead: hide the chat panel and
    let the robot's own panel take the full width, then center inside that —
    no edge left to clip against. Vertical position is untouched on purpose. */
-.voice-mode #app-header,
+.voice-mode .brand-pill,
 .voice-mode #chat-column {
   display: none;
 }
