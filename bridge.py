@@ -6,6 +6,7 @@ Full PC Control, Better File/Folder Finding
 import os, subprocess, smtplib, imaplib, email, shutil, re, base64, json, time, webbrowser, ctypes, ctypes.wintypes
 import asyncio, threading, zipfile, uuid, hashlib
 import importlib.util
+from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 import requests
 from pathlib import Path
@@ -455,10 +456,28 @@ _pw_browser = None
 _pw_page = None
 
 # ── Reminders ─────────────────────────────────────────────────────────────────
-# In-memory only — reminders are lost if the bridge restarts. Fired as a toast
-# notification by a background thread polling every 5s.
+# Persisted to disk so a bridge restart doesn't silently drop pending
+# reminders. Still fired as a toast notification by a background thread
+# polling every 5s.
 _reminders = []
 _reminders_lock = threading.Lock()
+REMINDERS_PATH = os.path.join(HOME_BASE, "atlas_reminders.json")
+
+def _load_reminders():
+    try:
+        with open(REMINDERS_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+def _save_reminders():
+    try:
+        with open(REMINDERS_PATH, "w", encoding="utf-8") as f:
+            json.dump(_reminders, f)
+    except OSError:
+        pass
+
+_reminders.extend(_load_reminders())
 
 def _reminder_worker():
     while True:
@@ -469,7 +488,10 @@ def _reminder_worker():
             still_pending = []
             for r in _reminders:
                 (due if r["fire_at"] <= now else still_pending).append(r)
+            changed = len(still_pending) != len(_reminders)
             _reminders[:] = still_pending
+            if changed:
+                _save_reminders()
         for r in due:
             print(f"[reminder] {r['message']}")
             if HAS_TOAST:
@@ -479,6 +501,27 @@ def _reminder_worker():
                     print(f"[reminder] toast failed: {e}")
 
 threading.Thread(target=_reminder_worker, daemon=True).start()
+
+# Pure parsing helper for reminder_ops' "at" field, factored out so it's
+# testable without booting the whole bridge (no torch/whisper/etc imports).
+def _parse_reminder_at(at: str) -> float:
+    """Returns delay in seconds from now, or raises ValueError."""
+    at = (at or "").strip()
+    now = datetime.now()
+    try:
+        target = datetime.fromisoformat(at)
+    except ValueError:
+        try:
+            hm = datetime.strptime(at, "%H:%M")
+        except ValueError:
+            raise ValueError(f"Could not parse '{at}' as ISO datetime (YYYY-MM-DDTHH:MM) or 24h time (HH:MM)")
+        target = now.replace(hour=hm.hour, minute=hm.minute, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+    delay = (target - now).total_seconds()
+    if delay <= 0:
+        raise ValueError(f"'{at}' is in the past")
+    return delay
 
 # ── Notes / to-do list ────────────────────────────────────────────────────────
 NOTES_PATH = os.path.join(HOME_BASE, "atlas_notes.json")
@@ -2171,14 +2214,22 @@ async def _dispatch_action_inner(req: CommandRequest):
                 message = data.get("message", "").strip()
                 if not message:
                     return {"status": "error", "message": "No reminder message provided"}
-                minutes = data.get("minutes")
-                seconds = data.get("seconds")
-                delay = (float(minutes) * 60 if minutes is not None else 0) + (float(seconds) if seconds is not None else 0)
-                if delay <= 0:
-                    return {"status": "error", "message": "Provide minutes and/or seconds greater than 0"}
+                at = data.get("at")
+                if at:
+                    try:
+                        delay = _parse_reminder_at(str(at))
+                    except ValueError as e:
+                        return {"status": "error", "message": str(e)}
+                else:
+                    minutes = data.get("minutes")
+                    seconds = data.get("seconds")
+                    delay = (float(minutes) * 60 if minutes is not None else 0) + (float(seconds) if seconds is not None else 0)
+                    if delay <= 0:
+                        return {"status": "error", "message": "Provide minutes and/or seconds greater than 0, or an 'at' time"}
                 reminder = {"id": uuid.uuid4().hex[:8], "message": message, "fire_at": time.time() + delay}
                 with _reminders_lock:
                     _reminders.append(reminder)
+                    _save_reminders()
                 return {"status": "success", "message": f"Reminder [{reminder['id']}] set for {delay:.0f}s from now: {message}"}
             elif op == "list":
                 with _reminders_lock:
@@ -2194,6 +2245,8 @@ async def _dispatch_action_inner(req: CommandRequest):
                     before = len(_reminders)
                     _reminders[:] = [r for r in _reminders if r["id"] != reminder_id]
                     after = len(_reminders)
+                    if before != after:
+                        _save_reminders()
                 if before == after:
                     return {"status": "error", "message": f"No reminder with id '{reminder_id}'"}
                 return {"status": "success", "message": f"Cancelled reminder '{reminder_id}'"}
