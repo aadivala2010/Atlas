@@ -198,12 +198,6 @@ function App() {
   // only bit of state the UI renders (the mode switch); everything else is a
   // ref so the VAD tick (runs every frame) never triggers a re-render.
   const [voiceMode, setVoiceMode] = useState(false)
-  // Mirrors of ref-only voice state, purely so something is visible on screen —
-  // phase/mic access previously failed completely silently, making "hey Atlas
-  // isn't waking it" impossible to diagnose (mic denied? VAD never firing?
-  // wake word just not matching?) without attaching a debugger.
-  const [micStatus, setMicStatus] = useState('pending') // 'pending' | 'ready' | 'failed'
-  const [phaseState, setPhaseState] = useState('idle')
   const micStreamRef = useRef(null)
   const rafRef = useRef(null)
   const recorderRef = useRef(null)
@@ -420,7 +414,6 @@ function App() {
   // it instead. Mirrors Alexa/Siri follow-up mode.
   const setPhase = (p) => {
     phaseRef.current = p
-    setPhaseState(p)
     clearTimeout(followupTimerRef.current)
     if (p === 'idle' && voiceModeRef.current) {
       followupTimerRef.current = setTimeout(() => { if (voiceModeRef.current) exitVoiceMode() }, FOLLOWUP_MS)
@@ -615,7 +608,6 @@ function App() {
         })
         if (cancelled) { stream.getTracks().forEach(t => t.stop()); return }
         micStreamRef.current = stream
-        setMicStatus('ready')
         const ctx = new (window.AudioContext || window.webkitAudioContext)()
         if (ctx.state === 'suspended') ctx.resume()
         const analyser = ctx.createAnalyser()
@@ -632,7 +624,6 @@ function App() {
         }
         tick()
       } catch (e) {
-        setMicStatus('failed')
         console.error('Mic access failed — wake word and voice mode are unavailable:', e.message)
       }
     })()
@@ -855,10 +846,6 @@ function App() {
             <span className="brand-name">ATLAS</span>
           </div>
           <div className="header-controls">
-            <span
-              className={`mic-status mic-${micStatus === 'failed' ? 'failed' : phaseState}`}
-              title={micStatus === 'failed' ? 'Microphone access failed — voice mode unavailable' : `Mic: ${phaseState}`}
-            >{micStatus === 'failed' ? 'mic blocked' : phaseState !== 'idle' ? phaseState : voiceMode ? 'listening' : ''}</span>
             <button
               className={`ctl-btn ${voiceEnabled ? 'active' : ''}`}
               onClick={toggleVoice}
