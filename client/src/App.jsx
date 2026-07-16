@@ -931,7 +931,16 @@ function App() {
     if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openSearchHit(searchResults[searchSel]) }
   }
 
-  const toggleIsland = (panel) => setIslandPanel(p => (p === panel ? null : panel))
+  // Switching directly between two open panels (controls -> search or vice
+  // versa) used to hard-swap the DOM content mid-flight — no transition value
+  // actually changes when both states are "expanded", so it just snapped.
+  // Closing first lets the existing open/close animation (already tuned) run
+  // in both directions instead of inventing a second transition path for it.
+  const toggleIsland = (panel) => setIslandPanel(p => {
+    if (p === panel) return null
+    if (p) { setTimeout(() => setIslandPanel(panel), 220); return null }
+    return panel
+  })
 
   const showSuggestions = messages.length <= 1 && !isProcessing
   // The whole UI's contrast keys off data-adaptive; theme decides what feeds it.

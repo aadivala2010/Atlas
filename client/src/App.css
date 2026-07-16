@@ -186,7 +186,7 @@ html, body, #root {
   display: grid;
   grid-template-rows: auto 0fr;
   overflow: hidden;
-  background: rgba(20,22,28,.55);
+  background: rgba(20,22,28,.8);
   backdrop-filter: blur(44px) saturate(180%);
   -webkit-backdrop-filter: blur(44px) saturate(180%);
   border: 1px solid rgba(255,255,255,.14);
@@ -313,13 +313,13 @@ html, body, #root {
 }
 
 .ui-layer[data-theme="light"] .island,
-.ui-layer[data-adaptive="bright"] .island { background: rgba(255,255,255,.6); border-color: rgba(255,255,255,.8); box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 14px 36px rgba(0,0,0,.14); }
+.ui-layer[data-adaptive="bright"] .island { background: rgba(255,255,255,.8); border-color: rgba(255,255,255,.85); box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 14px 36px rgba(0,0,0,.14); }
 .ui-layer[data-theme="light"] .dock-btn:hover,
 .ui-layer[data-adaptive="bright"] .dock-btn:hover { color: #1f2937; background: rgba(255,255,255,.45); }
 /* Actual video brightness wins over the manual theme, same as #input-bar: a dark
    wallpaper forces --t1/--t2/--t3 light, so the island must stay dark glass or
    that light text lands on a white surface and disappears. */
-.ui-layer[data-adaptive="dim"] .island { background: rgba(20,22,28,.55); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 14px 44px rgba(0,0,0,.4); }
+.ui-layer[data-adaptive="dim"] .island { background: rgba(20,22,28,.8); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 14px 44px rgba(0,0,0,.4); }
 .ui-layer[data-adaptive="dim"] .dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); }
 
 /* Active-state text follows the island's own surface, not the theme: --a-light
