@@ -1708,6 +1708,142 @@ async def _dispatch_action_inner(req: CommandRequest):
             mail.logout()
             return {"status": "success", "output": "\n".join(emails) if emails else "No emails"}
 
+        # ── 10a. SEARCH EMAILS ────────────────────────────────────────────────
+        elif action == "search_emails":
+            if not EMAIL_ADDRESS or not EMAIL_PASSWORD:
+                return {"status": "error", "message": "Email not configured. Set EMAIL_ADDRESS/EMAIL_PASSWORD in .env"}
+            query = (data.get("query") or "").strip().replace('"', "'")
+            if not query:
+                return {"status": "error", "message": "No search query provided"}
+            count = max(1, min(int(data.get("count", 5)), 10))
+            unread_only = bool(data.get("unread_only", False))
+
+            def _search():
+                mail = imaplib.IMAP4_SSL("imap.gmail.com")
+                try:
+                    mail.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
+                    mail.select("INBOX", readonly=True)
+                    crit = f'(OR (OR FROM "{query}" SUBJECT "{query}") BODY "{query}")'
+                    args = ["UNSEEN", crit] if unread_only else [crit]
+                    _, data_list = mail.uid("search", None, *args)
+                    uids = data_list[0].split()
+                    lines = []
+                    for uid in reversed(uids[-count:]):
+                        _, msg_data = mail.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+                        for part in msg_data:
+                            if isinstance(part, tuple):
+                                msg = email.message_from_bytes(part[1])
+                                lines.append(f"[{uid.decode()}] {msg['date']} | From: {msg['from']} | {msg['subject']}")
+                                break
+                    return lines
+                finally:
+                    try:
+                        mail.close()
+                    except Exception:
+                        pass
+                    mail.logout()
+
+            lines = await asyncio.to_thread(_search)
+            return {"status": "success", "output": "\n".join(lines) if lines else f"No emails matching '{query}'"}
+
+        # ── 10a2. READ EMAIL BODY ────────────────────────────────────────────
+        elif action == "read_email":
+            if not EMAIL_ADDRESS or not EMAIL_PASSWORD:
+                return {"status": "error", "message": "Email not configured. Set EMAIL_ADDRESS/EMAIL_PASSWORD in .env"}
+            uid = (data.get("uid") or "").strip()
+            if not uid:
+                return {"status": "error", "message": "No uid provided. Use search_emails first to get a [uid]."}
+
+            def _read():
+                mail = imaplib.IMAP4_SSL("imap.gmail.com")
+                try:
+                    mail.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
+                    mail.select("INBOX", readonly=True)
+                    _, msg_data = mail.uid("fetch", uid.encode(), "(RFC822)")
+                    raw = next((p[1] for p in msg_data if isinstance(p, tuple)), None)
+                    if raw is None:
+                        return None
+                    return email.message_from_bytes(raw)
+                finally:
+                    try:
+                        mail.close()
+                    except Exception:
+                        pass
+                    mail.logout()
+
+            msg = await asyncio.to_thread(_read)
+            if msg is None:
+                return {"status": "error", "message": f"No email with uid '{uid}'"}
+
+            body_text = ""
+            if msg.is_multipart():
+                for part in msg.walk():
+                    if part.get_content_type() == "text/plain":
+                        payload = part.get_payload(decode=True) or b""
+                        body_text = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+                        break
+                if not body_text and HAS_BS4:
+                    for part in msg.walk():
+                        if part.get_content_type() == "text/html":
+                            payload = part.get_payload(decode=True) or b""
+                            html = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+                            body_text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
+                            break
+            else:
+                payload = msg.get_payload(decode=True) or b""
+                body_text = payload.decode(msg.get_content_charset() or "utf-8", errors="replace")
+
+            header = f"From: {msg['from']}\nSubject: {msg['subject']}\nDate: {msg['date']}\n\n"
+            return {"status": "success", "output": header + body_text[:4000]}
+
+        # ── 10a3. REPLY TO EMAIL ─────────────────────────────────────────────
+        elif action == "reply_email":
+            if not EMAIL_ADDRESS or not EMAIL_PASSWORD:
+                return {"status": "error", "message": "Email not configured. Set EMAIL_ADDRESS/EMAIL_PASSWORD in .env"}
+            uid = (data.get("uid") or "").strip()
+            reply_body = (data.get("body") or "").strip()
+            if not uid:
+                return {"status": "error", "message": "No uid provided. Use search_emails first to get a [uid]."}
+            if not reply_body:
+                return {"status": "error", "message": "MISSING_EMAIL_DETAILS: No reply text given. Ask Aadi what he wants the reply to say — do not invent content."}
+
+            def _fetch_original():
+                mail = imaplib.IMAP4_SSL("imap.gmail.com")
+                try:
+                    mail.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
+                    mail.select("INBOX", readonly=True)
+                    _, msg_data = mail.uid("fetch", uid.encode(), "(RFC822)")
+                    raw = next((p[1] for p in msg_data if isinstance(p, tuple)), None)
+                    if raw is None:
+                        return None
+                    return email.message_from_bytes(raw)
+                finally:
+                    try:
+                        mail.close()
+                    except Exception:
+                        pass
+                    mail.logout()
+
+            original = await asyncio.to_thread(_fetch_original)
+            if original is None:
+                return {"status": "error", "message": f"No email with uid '{uid}'"}
+
+            to_addr = original.get("Reply-To") or original.get("From")
+            subject = original.get("Subject") or ""
+            if not subject.lower().startswith("re:"):
+                subject = "Re: " + subject
+            msg = MIMEText(reply_body)
+            msg["Subject"] = subject
+            msg["From"] = EMAIL_ADDRESS
+            msg["To"] = to_addr
+            if original.get("Message-ID"):
+                msg["In-Reply-To"] = original["Message-ID"]
+                msg["References"] = original["Message-ID"]
+            with smtplib.SMTP_SSL('smtp.gmail.com', 465) as server:
+                server.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
+                server.send_message(msg)
+            return {"status": "success", "message": f"Replied to {to_addr}"}
+
         # ── 10b. SELF-EXPANDING TOOLKIT ───────────────────────────────────────
         elif action == "request_new_tool":
             # The model calls this when it lacks a tool. It does NOT build
