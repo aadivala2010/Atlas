@@ -12,6 +12,7 @@ call) so there's no circular import.
 """
 import asyncio
 import json
+import os
 import re
 import time
 from datetime import date, datetime
@@ -174,6 +175,33 @@ _pending: dict | None = None       # {"type":"confirm","action","data","desc"} |
 _lock = asyncio.Lock()
 _status = {"busy": False, "tool": ""}
 _current_task: "asyncio.Task | None" = None  # the turn holding _lock, so esc-esc can cancel it
+
+# _history/_transcript are otherwise in-memory only, so a bridge restart used
+# to wipe the whole conversation. Persist both to one small JSON file, loaded
+# once at import time and saved after every turn that actually changes them.
+HISTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "atlas_history.json")
+
+
+def _load_state() -> None:
+    global _history, _transcript
+    try:
+        with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        _history = saved.get("history", [])
+        _transcript = saved.get("transcript", [])
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+
+
+def _save_state() -> None:
+    try:
+        with open(HISTORY_PATH, "w", encoding="utf-8") as f:
+            json.dump({"history": _history, "transcript": _transcript}, f)
+    except OSError:
+        pass
+
+
+_load_state()
 _bg_tasks: set = set()             # strong refs to fire-and-forget tasks (asyncio only holds weak ones)
 
 MAX_TOOL_DEPTH = 8
@@ -222,6 +250,7 @@ async def clear_history() -> None:
         _history = []
         _transcript = []
         _pending = None
+        _save_state()
 
 
 def _record(role: str, text: str, channel: str) -> None:
@@ -432,10 +461,12 @@ async def handle_message(text: str, channel: str) -> dict:
                         tools_used = [pend["action"]]
                     reply = clean_text(str(reply))
                     _record("ai", reply, channel)
+                    _save_state()
                     return {"text": reply, "pending": None, "tools_used": tools_used}
                 elif is_negative(text):
                     reply = "Okay, skipped that — nothing changed." if pend["type"] == "confirm" else "No worries, skipping that."
                     _record("ai", reply, channel)
+                    _save_state()
                     return {"text": reply, "pending": None, "tools_used": tools_used}
                 else:
                     # Not a clear yes/no — cancel the pending action but don't
@@ -486,6 +517,7 @@ async def handle_message(text: str, channel: str) -> dict:
             # _pending is already set by _run_loop for the next message to resolve.
 
             _record("ai", text_out, channel)
+            _save_state()
 
             # Fact extraction is a SECOND full LLM round-trip and the reply is
             # already final — don't make Aadi wait for it, and don't hold _lock
