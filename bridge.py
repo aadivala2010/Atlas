@@ -138,6 +138,20 @@ EMAIL_PASSWORD  = os.getenv("EMAIL_PASSWORD") or os.getenv("ATLAS_PASSWORD", "")
 HOME_BASE       = os.getenv("HOME_BASE", str(Path(__file__).resolve().parent))
 USER_ROOT       = os.getenv("USER_ROOT", str(Path.home()))
 
+# ── Logging ─────────────────────────────────────────────────────────────────
+# Every tool call gets one line (action, args, status, duration) so a failure
+# can be diagnosed after the fact instead of only existing in a scrolled-away
+# console. Rotates at 2MB so it never grows unbounded.
+import logging
+from logging.handlers import RotatingFileHandler
+
+_log = logging.getLogger("atlas")
+_log.setLevel(logging.INFO)
+_log_handler = RotatingFileHandler(
+    os.path.join(HOME_BASE, "atlas.log"), maxBytes=2_000_000, backupCount=2, encoding="utf-8")
+_log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+_log.addHandler(_log_handler)
+
 # ── Self-expanding toolkit ─────────────────────────────────────────────────────
 import tool_plugins
 import tool_builder
@@ -673,7 +687,9 @@ def _call_gemini_blocking(body):
                 if attempt < 2:
                     time.sleep(2 ** attempt)
         errors.append(f"{model}: {last_error or 'no response'}")
-    raise HTTPException(status_code=503, detail=" | ".join(errors) or "All models unavailable")
+    joined = " | ".join(errors) or "All models unavailable"
+    _log.error("gemini call failed: %s", joined)
+    raise HTTPException(status_code=503, detail=joined)
 
 @app.post("/api/llm")
 async def proxy_llm(req: LLMRequest):
@@ -753,6 +769,25 @@ async def execute_action(req: CommandRequest):
     return await _dispatch_action(req)
 
 async def _dispatch_action(req: CommandRequest):
+    """Logging wrapper around the real dispatcher — every tool call gets one
+    line in atlas.log (action, args, status, duration) so a failure can be
+    diagnosed after the fact instead of only living in a scrolled-away console."""
+    t0 = time.time()
+    try:
+        result = await _dispatch_action_inner(req)
+    except Exception as e:
+        _log.error("tool %s args=%s CRASH %s", req.action, json.dumps(req.data)[:300], e)
+        raise
+    ms = int((time.time() - t0) * 1000)
+    status = result.get("status") if isinstance(result, dict) else "?"
+    detail = ""
+    if status == "error" and isinstance(result, dict):
+        detail = " err=" + str(result.get("message", ""))[:200]
+    _log.info("tool %s args=%s -> %s %dms%s", req.action, json.dumps(req.data)[:300], status, ms, detail)
+    return result
+
+
+async def _dispatch_action_inner(req: CommandRequest):
     action = req.action
     data = req.data
 
