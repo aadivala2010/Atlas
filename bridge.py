@@ -239,6 +239,62 @@ def _bing_fallback(query: str) -> list[str]:
         out.append(f"RESULT: {a.get_text(' ', strip=True)}\n{p.get_text(' ', strip=True) if p else ''}\n{link.get('href', '')}")
     return out
 
+# ── Installed-app index (open_app) ────────────────────────────────────────────
+# Windows already maintains an index of every installed app (Start Menu
+# shortcuts + the modern Get-StartApps list) — walk it once instead of hand
+# -maintaining an alias map that inevitably goes stale (the old hardcoded
+# Claude Windows-Store path is a version-pinned example of exactly that).
+_app_index: dict = {}   # lowercase display name -> {"kind": "lnk"|"appid", "target": str}
+APP_INDEX_PATH = os.path.join(HOME_BASE, "atlas_app_index.json")
+
+def _build_app_index():
+    global _app_index
+    idx = {}
+    start_menus = [
+        os.path.join(USER_ROOT, r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs"),
+        r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs",
+    ]
+    for sm in start_menus:
+        if not os.path.isdir(sm):
+            continue
+        for dirpath, _dirs, files in os.walk(sm):
+            for f in files:
+                if f.lower().endswith(".lnk"):
+                    idx.setdefault(os.path.splitext(f)[0].lower(), {"kind": "lnk", "target": os.path.join(dirpath, f)})
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "Get-StartApps | ForEach-Object { $_.Name + '|' + $_.AppID }"],
+            capture_output=True, text=True, timeout=30)
+        for line in (out.stdout or "").splitlines():
+            name, _, appid = line.partition("|")
+            if name and appid:
+                idx.setdefault(name.strip().lower(), {"kind": "appid", "target": appid.strip()})
+    except Exception as e:
+        print(f"[app_index] Get-StartApps failed: {e}")
+    _app_index = idx
+    try:
+        with open(APP_INDEX_PATH, "w", encoding="utf-8") as f:
+            json.dump(idx, f)
+    except OSError:
+        pass
+
+def _load_app_index():
+    global _app_index
+    try:
+        with open(APP_INDEX_PATH, "r", encoding="utf-8") as f:
+            _app_index = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    threading.Thread(target=_build_app_index, daemon=True).start()  # refresh in background
+
+_load_app_index()
+
+def _launch_from_index(entry):
+    if entry["kind"] == "lnk":
+        os.startfile(entry["target"])
+    else:
+        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + entry["target"]])
+
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI()
 
@@ -1247,8 +1303,6 @@ async def _dispatch_action_inner(req: CommandRequest):
                 "explorer":       "explorer.exe",
                 "file explorer":  "explorer.exe",
                 "telegram":       os.path.join(USER_ROOT, r"AppData\Roaming\Telegram Desktop\Telegram.exe"),
-                # Claude - Windows Store App Path
-                "claude":         r"C:\Program Files\WindowsApps\Claude_1.3109.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe",
                 # Windows 11 built-in URI schemes
                 "settings":       "ms-settings:",
                 "store":          "ms-windows-store:",
@@ -1285,57 +1339,19 @@ async def _dispatch_action_inner(req: CommandRequest):
                         target_lower = alias
                         break
 
-            # Special case: Claude — search multiple locations
-            if target_lower in ("claude", "claude.exe") or (matched is None and "claude" in target_lower):
-                # 1. Check Start Menu shortcuts first (fastest)
-                start_menus = [
-                    os.path.join(USER_ROOT, r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs"),
-                    r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs",
-                ]
-                for sm in start_menus:
-                    if not os.path.exists(sm):
-                        continue
-                    for dirpath, dirnames, filenames in os.walk(sm):
-                        for fname in filenames:
-                            if "claude" in fname.lower() and fname.lower().endswith(".lnk"):
-                                full = os.path.join(dirpath, fname)
-                                print(f"[open_app] Found Claude shortcut: {full}")
-                                os.startfile(full)
-                                return {"status": "success", "message": "Opened Claude."}
-                
-                # 2. Try the hardcoded Windows Store path
-                claude_store_path = r"C:\Program Files\WindowsApps\Claude_1.3109.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe"
-                if os.path.isfile(claude_store_path):
-                    print(f"[open_app] Found Claude at Store path: {claude_store_path}")
-                    subprocess.Popen([claude_store_path])
-                    return {"status": "success", "message": "Opened Claude."}
-                
-                # 3. Search all AppData (Local + Roaming) and Program Files
-                search_roots = [
-                    os.path.join(USER_ROOT, "AppData"),
-                    os.path.join(USER_ROOT, r"AppData\Local\Programs"),
-                    r"C:\Program Files",
-                    r"C:\Program Files (x86)",
-                ]
-                for root in search_roots:
-                    if not os.path.exists(root):
-                        continue
-                    for dirpath, dirnames, filenames in os.walk(root):
-                        for fname in filenames:
-                            if fname.lower() == "claude.exe":
-                                full = os.path.join(dirpath, fname)
-                                print(f"[open_app] Found Claude: {full}")
-                                subprocess.Popen([full])
-                                return {"status": "success", "message": "Opened Claude."}
-                
-                # 4. Last resort: ask Windows shell to launch by display name
-                result = subprocess.run(
-                    ["powershell", "-Command", "Start-Process 'Claude'"],
-                    capture_output=True, timeout=5
-                )
-                if result.returncode == 0:
-                    return {"status": "success", "message": "Opened Claude."}
-                return {"status": "error", "message": "Claude app not found. Make sure it is installed."}
+            # Installed-app index (Start Menu shortcuts + Get-StartApps) — finds
+            # anything actually installed, including Claude, without hand
+            # -maintaining per-app paths that go stale on every auto-update.
+            entry = _app_index.get(target_lower)
+            if entry is None:
+                hits = [k for k in _app_index if target_lower in k]
+                if len(hits) == 1:
+                    entry = _app_index[hits[0]]
+                elif len(hits) > 1:
+                    return {"status": "error", "message": f"Multiple installed apps match '{target}': " + ", ".join(sorted(hits)[:8]) + ". Say which one."}
+            if entry is not None:
+                _launch_from_index(entry)
+                return {"status": "success", "message": f"Opened {target}."}
 
             if matched:
                 if _launch_uri_app(matched):

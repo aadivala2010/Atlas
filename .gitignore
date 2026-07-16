@@ -9,4 +9,6 @@ atlas_notes.json
 atlas_preferences.json
 atlas_memory.json
 atlas_history.json
+atlas_reminders.json
+atlas_app_index.json
 atlas.log*
