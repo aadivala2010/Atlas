@@ -220,6 +220,25 @@ def _deep_search(root, match_file=None, match_dir=None, timeout=8.0):
                     return ("file", os.path.join(dirpath, f))
     return None
 
+# ── search_web fallback ──────────────────────────────────────────────────────
+def _bing_fallback(query: str) -> list[str]:
+    """Blocking — call via asyncio.to_thread. Used only when DDGS errors or
+    returns nothing (it rate-limits aggressively in practice)."""
+    resp = requests.get(
+        "https://www.bing.com/search", params={"q": query}, timeout=10,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+    )
+    soup = BeautifulSoup(resp.text, "html.parser")
+    out = []
+    for li in soup.select("li.b_algo")[:5]:
+        a = li.find("h2")
+        p = li.find("p")
+        link = a.find("a") if a else None
+        if not (a and link):
+            continue
+        out.append(f"RESULT: {a.get_text(' ', strip=True)}\n{p.get_text(' ', strip=True) if p else ''}\n{link.get('href', '')}")
+    return out
+
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI()
 
@@ -868,6 +887,16 @@ async def _dispatch_action_inner(req: CommandRequest):
                         return {"status": "success", "output": "\n\n".join(output)}
             except Exception as e:
                 print(f"DDG Error: {e}")
+            # DDG errored or came back empty (it rate-limits aggressively in
+            # practice) — fall back to scraping a Bing results page before
+            # giving up, so the mandatory-search rule doesn't dead-end.
+            if HAS_BS4:
+                try:
+                    fallback = await asyncio.to_thread(_bing_fallback, query)
+                    if fallback:
+                        return {"status": "success", "output": "\n\n".join(fallback)}
+                except Exception as e:
+                    print(f"Bing fallback error: {e}")
             return {"status": "error", "message": "No search results found"}
 
         # ── 2b. GET WEATHER ──────────────────────────────────────────────────
