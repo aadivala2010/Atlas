@@ -114,9 +114,12 @@ html, body, #root {
 #main {
   flex: 1;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* minmax(0,…), not a bare 1fr: an fr track floors at min-content, so the chat
+     column would refuse to collapse past its widest bubble in voice mode. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
+  transition: grid-template-columns .55s var(--e-island);
 }
 
 /* Both columns fade in together on load — opacity only, no scale/zoom */
@@ -126,28 +129,30 @@ html, body, #root {
 }
 
 /* ─── CHAT COLUMN ─── */
-/* Full-bleed, no panel frame. The header bar is gone and the island floats at
-   top-centre, so the padding here is only what keeps the first message clear
-   of the collapsed island (which bottoms out at 66px). */
+/* Full-bleed, no panel frame. Content runs up to the island's own top edge
+   (14px) and fades out there — that line is the top of the world. */
 #chat-column {
   display: flex;
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  padding: 64px 0 0;
-  animation: appFadeIn 0.7s ease both;
+  padding: 14px 0 0;
+  /* `backwards`, not `both`: `both` leaves opacity owned by the animation for
+     good, which silently defeats the voice-mode fade-out below. */
+  animation: appFadeIn 0.7s ease backwards;
 }
 
-/* Soft blur where scrolled messages get cut off at the top edge —
-   confined to the padding gap above the first message so live text
-   (e.g. the "agent operational" greeting) never sits under it. */
+/* Soft blur where scrolled messages get cut off at the top edge — confined to
+   the padding gap above the first message so live text (e.g. the "agent
+   operational" greeting) never sits under it. It ends at 14px: the island's
+   top edge, so the cutoff reads as one line straight across the screen. */
 #chat-column::before {
   content: '';
   position: absolute;
-  top: 48px;
+  top: 0;
   left: 0;
   right: 0;
-  height: 16px;
+  height: 14px;
   z-index: 2;
   pointer-events: none;
   backdrop-filter: blur(6px);
@@ -171,7 +176,11 @@ html, body, #root {
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
-  width: 172px;
+  /* Sized by the bar (which grows with the taskbar), never narrower than the
+     panel it opens into — so opening changes height only, never width. */
+  width: max-content;
+  min-width: 340px;
+  max-width: min(74vw, 900px);
   /* Row 2 goes 0fr -> 1fr: the one reliable way to animate to content height
      without hard-coding it (height:auto is not interpolable). */
   display: grid;
@@ -184,14 +193,12 @@ html, body, #root {
   border-radius: 999px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 14px 44px rgba(0,0,0,.4);
   transition:
-    width .46s var(--e-island),
     grid-template-rows .46s var(--e-island),
     border-radius .46s var(--e-island),
     background .3s var(--e1), border-color .3s var(--e1), box-shadow .3s var(--e1);
-  animation: appFadeIn 0.7s ease both;
+  animation: appFadeIn 0.7s ease backwards;
 }
 .island.expanded {
-  width: 296px;
   grid-template-rows: auto 1fr;
   border-radius: 26px;
 }
@@ -199,11 +206,65 @@ html, body, #root {
 .island-bar {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 8px;
   height: 52px;
   padding: 0 9px;
+  min-width: 0;
 }
+.island-group { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+/* ─── TASKBAR (open windows) ─── */
+.island-tasks {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.tasks-empty { font-family: 'DM Sans', sans-serif; font-size: 11.5px; color: var(--t3); white-space: nowrap; padding-left: 2px; }
+
+.task-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 132px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  background: rgba(255,255,255,.06);
+  border: 1px solid rgba(255,255,255,.1);
+  border-radius: 10px;
+  color: var(--t2);
+  cursor: pointer;
+  transition: color .22s var(--e1), background .22s var(--e1), border-color .22s var(--e1), transform .15s var(--e2);
+}
+.task-btn:hover { color: var(--t1); background: rgba(255,255,255,.12); transform: translateY(-1px); }
+.task-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--a-soft); }
+.task-title {
+  font-family: 'DM Sans', sans-serif;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+/* The dot carries active/minimised state, so it is never colour alone. */
+.task-dot {
+  width: 5px; height: 5px; border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--t3);
+  transition: background .22s var(--e1), box-shadow .22s var(--e1);
+}
+.task-btn.active { color: var(--t1); border-color: var(--a-mid); background: rgba(var(--o-mid), .16); }
+.task-btn.active .task-dot { background: var(--a-light); box-shadow: 0 0 6px var(--a-dim); }
+.task-btn.minimized { opacity: .55; }
+.task-btn.minimized .task-dot { background: transparent; box-shadow: inset 0 0 0 1px var(--t3); }
+
+.ui-layer[data-adaptive="bright"] .task-btn { background: rgba(255,255,255,.4); border-color: rgba(255,255,255,.55); }
+.ui-layer[data-adaptive="bright"] .task-btn:hover { color: #1f2937; background: rgba(255,255,255,.6); }
+.ui-layer[data-adaptive="bright"] .task-btn.active { color: var(--a); border-color: var(--a-mid); }
+.ui-layer[data-adaptive="bright"] .task-btn.active .task-dot { background: var(--a); }
 
 /* min-height:0 lets the 0fr row actually collapse; visibility (not display)
    keeps the collapsed controls out of the tab order without killing the
@@ -289,6 +350,73 @@ html, body, #root {
 .cc-wp.active { color: var(--a-light); border-color: var(--a-mid); background: rgba(var(--o-mid), .18); }
 
 .cc-weather-val { display: flex; align-items: center; gap: 8px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: var(--t1); }
+
+/* ─── SEARCH PANEL (the island's other expanded face) ─── */
+.search-inner { gap: 10px; }
+
+.search-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 13px;
+  background: rgba(255,255,255,.07);
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 12px;
+  color: var(--t1);
+  font-family: 'DM Sans', sans-serif;
+  font-size: 14px;
+  outline: none;
+  transition: border-color .22s var(--e1), background .22s var(--e1), box-shadow .22s var(--e1);
+}
+.search-input::placeholder { color: var(--t3); }
+.search-input:focus { border-color: var(--a-mid); box-shadow: 0 0 0 3px var(--a-soft); }
+.ui-layer[data-adaptive="bright"] .search-input { background: rgba(255,255,255,.5); border-color: rgba(255,255,255,.7); }
+
+.search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.search-results::-webkit-scrollbar { display: none; }
+.search-empty { font-family: 'DM Sans', sans-serif; font-size: 12px; color: var(--t3); padding: 10px 2px; }
+
+.search-hit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  background: transparent;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: background .16s var(--e1);
+}
+.search-hit.sel { background: rgba(var(--o-mid), .2); }
+.search-hit:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--a-soft); }
+.hit-icon { display: grid; place-items: center; flex-shrink: 0; color: var(--a-light); }
+.hit-icon svg { width: 16px; height: 16px; }
+.ui-layer[data-adaptive="bright"] .hit-icon { color: var(--a); }
+.hit-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.hit-name {
+  font-family: 'DM Sans', sans-serif;
+  font-size: 13px;
+  color: var(--t1);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* Two same-named folders in different places are the common case — the path is
+   the only thing telling them apart, so it is part of the row, not a tooltip. */
+.hit-path {
+  font-family: 'DM Sans', sans-serif;
+  font-size: 10px;
+  color: var(--t3);
+  white-space: nowrap; overflow: hidden;
+  direction: rtl; text-align: left; /* keep the filename end of a long path visible */
+}
 .cc-weather-val svg { width: 18px; height: 18px; flex-shrink: 0; }
 
 #messages {
@@ -539,16 +667,24 @@ html, body, #root {
 /* ─── VOICE MODE ───
    Both #chat-column and #robot-column clip anything crossing their own edge
    (see #robot-column above), so centering the robot by sliding it left over
-   the chat panel would just get it cut off. Instead: hide the chat panel and
-   let the robot's own panel take the full width, then center inside that —
-   no edge left to clip against. Vertical position is untouched on purpose. */
+   the chat panel would just get it cut off. Instead the chat column's grid
+   track collapses to zero and the robot's track takes the width — same end
+   state as display:none + grid-column:1/-1, but it interpolates, so the robot
+   glides to centre instead of teleporting. Vertical position is untouched.
+   The chat fades faster than the track collapses, so its text is already gone
+   before it gets narrow enough to reflow. */
 /* The island stays — it is the only way back out of voice mode. */
-.voice-mode #chat-column {
-  display: none;
+.voice-mode #main {
+  grid-template-columns: minmax(0, 0fr) minmax(0, 1fr);
 }
 
-.voice-mode #robot-column {
-  grid-column: 1 / -1;
+.voice-mode #chat-column {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#chat-column {
+  transition: opacity .28s var(--e1);
 }
 
 /* ─── EMPTY-STATE SUGGESTION CHIPS ─── */

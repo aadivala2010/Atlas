@@ -912,6 +912,181 @@ async def proactive_enqueue(msg: ProactiveMsg):
     return {"status": "queued", "pending": len(_proactive_queue)}
 
 
+# ── Desktop shell: taskbar + search ───────────────────────────────────────────
+# These serve the desktop UI's own chrome (the island's taskbar strip and search
+# menu) — they are NOT agent tools and hold no conversation. The agent's window
+# and file tools stay where they are, in /api/execute. This is the same shape as
+# the weather widget calling Open-Meteo directly: UI data, not a channel.
+
+_DWMWA_CLOAKED = 14
+
+def _is_cloaked(hwnd):
+    """Win11 keeps invisible 'cloaked' UWP windows that pass every classic
+    visibility check — without this the taskbar fills with phantom entries."""
+    val = ctypes.c_int(0)
+    try:
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            ctypes.wintypes.HWND(hwnd), _DWMWA_CLOAKED, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:
+        return False
+    return val.value != 0
+
+def _taskbar_windows():
+    """The alt-tab set: visible, unowned, non-tool, uncloaked, titled."""
+    import win32gui, win32con, win32process
+    out = []
+
+    def cb(hwnd, _):
+        if not win32gui.IsWindowVisible(hwnd) or win32gui.GetParent(hwnd):
+            return True
+        ex = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+        if ex & win32con.WS_EX_TOOLWINDOW:
+            return True
+        title = (win32gui.GetWindowText(hwnd) or "").strip()
+        if not title or _is_cloaked(hwnd):
+            return True
+        app = ""
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if HAS_PSUTIL and pid:
+                app = psutil.Process(pid).name()
+        except Exception:
+            pass
+        out.append({
+            "hwnd": hwnd,
+            "title": title,
+            "app": app,
+            "minimized": bool(win32gui.IsIconic(hwnd)),
+        })
+        return True
+
+    win32gui.EnumWindows(cb, None)
+    try:
+        fg = win32gui.GetForegroundWindow()
+    except Exception:
+        fg = 0
+    for w in out:
+        w["active"] = (w["hwnd"] == fg)
+    return out[:14]
+
+@app.get("/api/windows")
+async def api_windows():
+    try:
+        return {"windows": await asyncio.to_thread(_taskbar_windows)}
+    except Exception as e:
+        return {"windows": [], "error": str(e)}
+
+class WindowRef(BaseModel):
+    hwnd: int
+
+@app.post("/api/windows/focus")
+async def api_windows_focus(req: WindowRef):
+    """Restore-and-raise. Keyed on hwnd, not title: titles collide across tabs
+    and change under you mid-click."""
+    def _focus():
+        import win32gui, win32con
+        if not win32gui.IsWindow(req.hwnd):
+            return {"status": "error", "message": "window is gone"}
+        if win32gui.IsIconic(req.hwnd):
+            win32gui.ShowWindow(req.hwnd, win32con.SW_RESTORE)
+        try:
+            win32gui.SetForegroundWindow(req.hwnd)
+        except Exception as e:
+            # Windows only grants SetForegroundWindow to the foreground process.
+            # A click in Atlas makes us foreground, so this normally holds.
+            return {"status": "error", "message": f"could not raise: {e}"}
+        return {"status": "success"}
+    try:
+        return await asyncio.to_thread(_focus)
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+# Strip everything that could break out of the SQL string literal rather than
+# escaping it — the search box has no legitimate use for quotes.
+_SEARCH_SAFE = re.compile(r"[^A-Za-z0-9 ._+\-]")
+
+def _win_search(term, limit=14):
+    """Query the real Windows Search index (same one the Start menu uses).
+    CONTAINS hits the full-text index; LIKE '%x%' would table-scan it."""
+    import pythoncom, win32com.client
+    pythoncom.CoInitialize()
+    conn = None
+    try:
+        conn = win32com.client.Dispatch("ADODB.Connection")
+        conn.Open("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';")
+        rs = conn.Execute(
+            "SELECT TOP 60 System.ItemNameDisplay, System.ItemPathDisplay, System.ItemType "
+            "FROM SYSTEMINDEX "
+            f"WHERE CONTAINS(System.ItemNameDisplay, '\"{term}*\"')"
+        )[0]
+        rows = []
+        while not rs.EOF and len(rows) < 60:
+            rows.append((rs.Fields.Item(0).Value, rs.Fields.Item(1).Value, rs.Fields.Item(2).Value))
+            rs.MoveNext()
+    finally:
+        try:
+            if conn:
+                conn.Close()
+        except Exception:
+            pass
+        pythoncom.CoUninitialize()
+
+    tl = term.lower()
+    results, seen = [], set()
+    for name, path, itype in rows:
+        if not name or not path:
+            continue
+        low = path.lower()
+        itype = (itype or "").lower()
+        is_app = itype == ".lnk"
+        # Apps legitimately live in ProgramData/AppData, so the junk filter is
+        # for files only — applying it to apps would hide the Start menu.
+        if not is_app:
+            if any(s in "\\" + low + "\\" for s in _DEEP_SEARCH_SKIP_SUBSTR):
+                continue
+            if any(f"\\{d}\\" in low for d in _DEEP_SEARCH_SKIP_DIRNAMES):
+                continue
+        disp = name[:-4] if is_app and name.lower().endswith(".lnk") else name
+        key = disp.lower() if is_app else low  # apps dedupe by name (user + machine Start menu both list them)
+        if key in seen:
+            continue
+        seen.add(key)
+        kind = "app" if is_app else ("folder" if itype == "directory" else "file")
+        nl = disp.lower()
+        # apps first, then whole-word/prefix hits, then folders — roughly what
+        # the Start menu does, and it keeps `chrome` from surfacing chrome_elf.dll.
+        rank = (0 if is_app else 2 if kind == "folder" else 3,
+                0 if nl == tl else 1 if nl.startswith(tl) else 2,
+                len(disp))
+        results.append((rank, {"kind": kind, "name": disp, "path": path}))
+    results.sort(key=lambda r: r[0])
+    return [r[1] for r in results[:limit]]
+
+@app.get("/api/search")
+async def api_search(q: str = ""):
+    term = _SEARCH_SAFE.sub("", q or "").strip()
+    if len(term) < 2:
+        return {"results": []}
+    try:
+        return {"results": await asyncio.to_thread(_win_search, term)}
+    except Exception as e:
+        return {"results": [], "error": str(e)}
+
+class OpenRef(BaseModel):
+    path: str
+
+@app.post("/api/search/open")
+async def api_search_open(req: OpenRef):
+    path = req.path or ""
+    if not os.path.exists(path):
+        return {"status": "error", "message": "path no longer exists"}
+    try:
+        await asyncio.to_thread(os.startfile, path)
+        return {"status": "success"}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
 # ── Background jobs ───────────────────────────────────────────────────────────
 # Long-running tool calls (a multi-minute clip download) used to block the
 # agent's single lock — freezing desktop/Telegram/voice for everyone until it

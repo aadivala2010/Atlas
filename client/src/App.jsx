@@ -23,6 +23,12 @@ const AGENT_STATUS_URL = `${BRIDGE_BASE}/api/agent/status`
 const AGENT_HISTORY_URL = `${BRIDGE_BASE}/api/agent/history`
 const AGENT_CLEAR_URL = `${BRIDGE_BASE}/api/agent/clear`
 const AGENT_CANCEL_URL = `${BRIDGE_BASE}/api/agent/cancel`
+// Desktop shell chrome (taskbar + search). Plain UI data straight from the
+// bridge, like the weather widget — deliberately NOT routed through the agent.
+const WINDOWS_URL = `${BRIDGE_BASE}/api/windows`
+const WINDOW_FOCUS_URL = `${BRIDGE_BASE}/api/windows/focus`
+const SEARCH_URL = `${BRIDGE_BASE}/api/search`
+const SEARCH_OPEN_URL = `${BRIDGE_BASE}/api/search/open`
 
 // Inline Lucide-style icons (single stroke, currentColor) — sized via CSS. No
 // emoji as icons, one consistent icon family, per the design guidelines.
@@ -46,6 +52,9 @@ const ICONS = {
   mountain: <Svg><path d="M3 20 9 8l4 6 3-4 5 10z" /></Svg>,
   vortex: <Svg><circle cx="12" cy="12" r="3" /><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(-25 12 12)" /><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(25 12 12)" /></Svg>,
   mic: <Svg><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="23" /><line x1="8" y1="23" x2="16" y2="23" /></Svg>,
+  search: <Svg><circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></Svg>,
+  app: <Svg><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></Svg>,
+  file: <Svg><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /></Svg>,
   sliders: <Svg><line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" /><line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" /><line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" /><line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" /></Svg>,
 }
 
@@ -180,7 +189,9 @@ function App() {
   const [input, setInput] = useState('')
   const [isProcessing, setIsProcessing] = useState(false)
   const [toolStatus, setToolStatus] = useState('')
-  const [theme, setTheme] = useState('dark')
+  // 'auto' follows the sampled wallpaper brightness (the old, only behaviour);
+  // 'light'/'dark' pin it. See the data-adaptive note on .ui-layer below.
+  const [theme, setTheme] = useState('auto')
   const [wallpaper, setWallpaper] = useState(0)
   const [prevWallpaper, setPrevWallpaper] = useState(null) // outgoing video, kept mounted under the incoming one for the crossfade
   const [bgReady, setBgReady] = useState(false)            // incoming video has decoded a frame — only then is it safe to fade it in
@@ -192,7 +203,12 @@ function App() {
   const [suggStart, setSuggStart] = useState(0)                // window offset, advances on a timer
   const [chipsIn, setChipsIn] = useState(true)                 // false = mid-rotation fade-out; swap happens while invisible
   const [pendingAction, setPendingAction] = useState(null)     // {type:'confirm',desc} | {type:'build',capability} — echoed straight from the server, no local approve/deny logic
-  const [showControls, setShowControls] = useState(false)      // Control Center overlay panel (theme/wallpaper/weather), opened from the dock
+  const [islandPanel, setIslandPanel] = useState(null)         // null | 'controls' | 'search' — what the island is morphed open to
+  const [taskWindows, setTaskWindows] = useState([])           // open windows, for the island's taskbar strip
+  const [searchQ, setSearchQ] = useState('')
+  const [searchResults, setSearchResults] = useState([])
+  const [searchSel, setSearchSel] = useState(0)
+  const searchInputRef = useRef(null)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
   const inputRef = useRef(null)
@@ -296,6 +312,45 @@ function App() {
     }, 6500)
     return () => { clearInterval(id); clearTimeout(swap) }
   }, [messages.length, isProcessing])
+
+  // Taskbar: poll the open-window list. 2s is responsive enough to feel live
+  // without the enumerate showing up in Atlas's own CPU use.
+  useEffect(() => {
+    let stopped = false
+    const poll = async () => {
+      try {
+        const res = await fetch(WINDOWS_URL)
+        if (!res.ok || stopped) return
+        const data = await res.json()
+        if (!stopped) setTaskWindows(data.windows || [])
+      } catch { /* bridge down — keep the last list rather than blanking the bar */ }
+    }
+    poll()
+    const id = setInterval(poll, 2000)
+    return () => { stopped = true; clearInterval(id) }
+  }, [])
+
+  // Search: debounced so a fast typist fires one indexed query, not one per key.
+  useEffect(() => {
+    if (islandPanel !== 'search') return
+    const q = searchQ.trim()
+    if (q.length < 2) { setSearchResults([]); return }
+    let stale = false
+    const id = setTimeout(async () => {
+      try {
+        const res = await fetch(`${SEARCH_URL}?q=${encodeURIComponent(q)}`)
+        if (!res.ok || stale) return
+        const data = await res.json()
+        if (!stale) { setSearchResults(data.results || []); setSearchSel(0) }
+      } catch { /* ignore — next keystroke retries */ }
+    }, 180)
+    return () => { stale = true; clearTimeout(id) }
+  }, [searchQ, islandPanel])
+
+  // Focus the search box once the island has opened onto it.
+  useEffect(() => {
+    if (islandPanel === 'search') searchInputRef.current?.focus()
+  }, [islandPanel])
 
   // Drop the outgoing wallpaper only once the incoming one has fully faded over
   // it, so its removal is invisible rather than a cut.
@@ -776,13 +831,8 @@ function App() {
       return
     }
 
-    if (text === '/light') {
-      setTheme('light')
-      return
-    }
-
-    if (text === '/dark') {
-      setTheme('dark')
+    if (text === '/light' || text === '/dark' || text === '/auto') {
+      setTheme(text.slice(1))
       return
     }
 
@@ -850,7 +900,43 @@ function App() {
     setWallpaper(i)
   }
 
+  const focusWindow = async (hwnd) => {
+    try {
+      await fetch(WINDOW_FOCUS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hwnd }),
+      })
+    } catch { /* window vanished between poll and click — next poll drops it */ }
+  }
+
+  const openSearchHit = async (hit) => {
+    if (!hit) return
+    setIslandPanel(null)
+    setSearchQ('')
+    try {
+      await fetch(SEARCH_OPEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: hit.path }),
+      })
+    } catch { /* ignore */ }
+  }
+
+  const onSearchKey = (e) => {
+    // Escape/Enter must not reach the window-level handlers (double-Esc cancel).
+    if (e.key === 'Escape') { e.stopPropagation(); setIslandPanel(null); setSearchQ(''); return }
+    if (e.key === 'ArrowDown') { e.preventDefault(); setSearchSel(s => Math.min(s + 1, searchResults.length - 1)); return }
+    if (e.key === 'ArrowUp') { e.preventDefault(); setSearchSel(s => Math.max(s - 1, 0)); return }
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openSearchHit(searchResults[searchSel]) }
+  }
+
+  const toggleIsland = (panel) => setIslandPanel(p => (p === panel ? null : panel))
+
   const showSuggestions = messages.length <= 1 && !isProcessing
+  // The whole UI's contrast keys off data-adaptive; theme decides what feeds it.
+  // That is why Dark/Light appeared dead before: the sampler always won.
+  const adaptive = theme === 'auto' ? (bgBright ? 'bright' : 'dim') : (theme === 'light' ? 'bright' : 'dim')
   const visibleSuggestions = Array.from({ length: 4 }, (_, i) => suggPool[(suggStart + i) % suggPool.length])
 
   const autoResize = (e) => {
@@ -885,63 +971,129 @@ function App() {
         />
       </div>
 
-      <div className="ui-layer" data-theme={theme} data-adaptive={bgBright ? 'bright' : 'dim'} data-wallpaper={wallpaper}>
+      <div className="ui-layer" data-theme={theme} data-adaptive={adaptive} data-wallpaper={wallpaper}>
         {/* Dynamic-island: one element that morphs between the collapsed pill and
             the open Control Center. The panel stays mounted at all times — the
             grid row collapses to 0fr — so both directions animate. */}
-        <div className={`island${showControls ? ' expanded' : ''}`}>
-          <nav className="island-bar" aria-label="Atlas controls">
-            <button
-              className={`dock-btn ${voiceMode ? 'active' : ''}`}
-              onClick={toggleVoiceMode}
-              title={voiceMode ? 'Exit voice mode (Shift+Tab+V)' : 'Voice mode (Shift+Tab+V)'}
-              aria-label={voiceMode ? 'Exit voice mode' : 'Enter voice mode'}
-              aria-pressed={voiceMode}
-            >{ICONS.mic}</button>
-            <button
-              className={`dock-btn ${voiceEnabled ? 'active' : ''}`}
-              onClick={toggleVoice}
-              title={voiceEnabled ? 'Spoken replies on' : 'Spoken replies off'}
-              aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'}
-              aria-pressed={voiceEnabled}
-            >{voiceEnabled ? ICONS.volume : ICONS.volumeOff}</button>
+        <div className={`island${islandPanel ? ' expanded' : ''}`}>
+          <div className="island-bar">
+            {/* Controls */}
+            <nav className="island-group" aria-label="Atlas controls">
+              <button
+                className={`dock-btn ${voiceMode ? 'active' : ''}`}
+                onClick={toggleVoiceMode}
+                title={voiceMode ? 'Exit voice mode (Shift+Tab+V)' : 'Voice mode (Shift+Tab+V)'}
+                aria-label={voiceMode ? 'Exit voice mode' : 'Enter voice mode'}
+                aria-pressed={voiceMode}
+              >{ICONS.mic}</button>
+              <button
+                className={`dock-btn ${voiceEnabled ? 'active' : ''}`}
+                onClick={toggleVoice}
+                title={voiceEnabled ? 'Spoken replies on' : 'Spoken replies off'}
+                aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'}
+                aria-pressed={voiceEnabled}
+              >{voiceEnabled ? ICONS.volume : ICONS.volumeOff}</button>
+              <button
+                className={`dock-btn ${islandPanel === 'controls' ? 'active' : ''}`}
+                onClick={() => toggleIsland('controls')}
+                title="Control Center"
+                aria-label="Toggle Control Center"
+                aria-expanded={islandPanel === 'controls'}
+              >{ICONS.sliders}</button>
+            </nav>
+
             <div className="dock-sep" />
+
+            {/* Taskbar — open windows */}
+            <nav className="island-tasks" aria-label="Open windows">
+              {taskWindows.length === 0 && <span className="tasks-empty">No open windows</span>}
+              {taskWindows.slice(0, 6).map(w => (
+                <button
+                  key={w.hwnd}
+                  className={`task-btn${w.active ? ' active' : ''}${w.minimized ? ' minimized' : ''}`}
+                  onClick={() => focusWindow(w.hwnd)}
+                  title={`${w.title}${w.app ? ` — ${w.app}` : ''}`}
+                >
+                  <span className="task-dot" />
+                  <span className="task-title">{w.title}</span>
+                </button>
+              ))}
+            </nav>
+
+            <div className="dock-sep" />
+
+            {/* Search */}
             <button
-              className={`dock-btn ${showControls ? 'active' : ''}`}
-              onClick={() => setShowControls(v => !v)}
-              title="Control Center"
-              aria-label="Toggle Control Center"
-              aria-expanded={showControls}
-            >{ICONS.sliders}</button>
-          </nav>
+              className={`dock-btn ${islandPanel === 'search' ? 'active' : ''}`}
+              onClick={() => toggleIsland('search')}
+              title="Search files, apps and folders"
+              aria-label="Search"
+              aria-expanded={islandPanel === 'search'}
+            >{ICONS.search}</button>
+          </div>
 
           <div className="island-panel">
-            <div className="cc-inner">
-              <div className="cc-row">
-                <span className="cc-label">Appearance</span>
-                <div className="cc-seg">
-                  <button className={theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}>Dark</button>
-                  <button className={theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}>Light</button>
-                </div>
-              </div>
-              <div className="cc-row">
-                <span className="cc-label">Wallpaper</span>
-                <div className="cc-wallpapers">
-                  {WALLPAPER_META.map((w, i) => (
-                    <button key={w.label} className={`cc-wp ${wallpaper === i ? 'active' : ''}`} onClick={() => changeWallpaper(i)}>
-                      {ICONS[w.icon]}<span>{w.label}</span>
+            {islandPanel === 'search' ? (
+              <div className="cc-inner search-inner">
+                <input
+                  ref={searchInputRef}
+                  className="search-input"
+                  placeholder="Search files, apps, folders…"
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  onKeyDown={onSearchKey}
+                  aria-label="Search query"
+                />
+                <div className="search-results">
+                  {searchQ.trim().length >= 2 && searchResults.length === 0 && (
+                    <div className="search-empty">No matches</div>
+                  )}
+                  {searchResults.map((r, i) => (
+                    <button
+                      key={r.path}
+                      className={`search-hit${i === searchSel ? ' sel' : ''}`}
+                      onMouseEnter={() => setSearchSel(i)}
+                      onClick={() => openSearchHit(r)}
+                      title={r.path}
+                    >
+                      <span className="hit-icon">{r.kind === 'app' ? ICONS.app : r.kind === 'folder' ? ICONS.folder : ICONS.file}</span>
+                      <span className="hit-text">
+                        <span className="hit-name">{r.name}</span>
+                        <span className="hit-path">{r.path}</span>
+                      </span>
                     </button>
                   ))}
                 </div>
               </div>
-              <div className="cc-row">
-                <span className="cc-label">Weather · Lancaster, PA</span>
-                <div className="cc-weather-val">
-                  {weather && !weather.error ? WX[weather.icon] : WX.cloudy}
-                  <span>{weather && !weather.error ? `${weather.tempF}°F · ${weather.label}` : 'Unavailable'}</span>
+            ) : (
+              <div className="cc-inner">
+                <div className="cc-row">
+                  <span className="cc-label">Appearance</span>
+                  <div className="cc-seg">
+                    <button className={theme === 'auto' ? 'active' : ''} onClick={() => setTheme('auto')} title="Follow the wallpaper's brightness">Auto</button>
+                    <button className={theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}>Light</button>
+                    <button className={theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}>Dark</button>
+                  </div>
+                </div>
+                <div className="cc-row">
+                  <span className="cc-label">Wallpaper</span>
+                  <div className="cc-wallpapers">
+                    {WALLPAPER_META.map((w, i) => (
+                      <button key={w.label} className={`cc-wp ${wallpaper === i ? 'active' : ''}`} onClick={() => changeWallpaper(i)}>
+                        {ICONS[w.icon]}<span>{w.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="cc-row">
+                  <span className="cc-label">Weather · Lancaster, PA</span>
+                  <div className="cc-weather-val">
+                    {weather && !weather.error ? WX[weather.icon] : WX.cloudy}
+                    <span>{weather && !weather.error ? `${weather.tempF}°F · ${weather.label}` : 'Unavailable'}</span>
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
         <div id="main">
