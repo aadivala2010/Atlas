@@ -904,17 +904,43 @@ async def _dispatch_action_inner(req: CommandRequest):
             # Same Open-Meteo endpoint/coords/unit as the desktop widget
             # (client/src/App.jsx WEATHER_URL) so the agent's answer always
             # matches what Aadi sees on screen — never a separate web search.
-            def _fetch():
+            # A location overrides that home default (e.g. while traveling).
+            location = (data.get("location") or "").strip()
+
+            def _fetch_home():
                 url = ("https://api.open-meteo.com/v1/forecast?latitude=40.0379&longitude=-76.3055"
                        "&current=temperature_2m,weather_code,is_day&temperature_unit=fahrenheit"
                        "&timezone=America%2FNew_York")
                 r = requests.get(url, timeout=10)
                 r.raise_for_status()
                 return r.json()
+
+            def _fetch_location(loc):
+                geo = requests.get(
+                    "https://geocoding-api.open-meteo.com/v1/search",
+                    params={"name": loc, "count": 1}, timeout=10)
+                geo.raise_for_status()
+                results = geo.json().get("results") or []
+                if not results:
+                    return None
+                lat, lon, name = results[0]["latitude"], results[0]["longitude"], results[0]["name"]
+                r = requests.get(
+                    "https://api.open-meteo.com/v1/forecast",
+                    params={"latitude": lat, "longitude": lon, "current": "temperature_2m",
+                            "temperature_unit": "fahrenheit"}, timeout=10)
+                r.raise_for_status()
+                return name, r.json()
+
             try:
-                data = await asyncio.to_thread(_fetch)
-                c = data["current"]
-                temp_f = round(c["temperature_2m"])
+                if location:
+                    found = await asyncio.to_thread(_fetch_location, location)
+                    if found is None:
+                        return {"status": "error", "message": f"Couldn't find a place named '{location}'."}
+                    name, weather = found
+                    temp_f = round(weather["current"]["temperature_2m"])
+                    return {"status": "success", "output": f"{name}: {temp_f}°F right now."}
+                weather = await asyncio.to_thread(_fetch_home)
+                temp_f = round(weather["current"]["temperature_2m"])
                 return {"status": "success", "output": f"Lancaster, PA: {temp_f}°F right now."}
             except Exception as e:
                 return {"status": "error", "message": f"Couldn't fetch weather: {e}"}

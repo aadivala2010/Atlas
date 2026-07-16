@@ -145,7 +145,7 @@ TOOLS = [
     _fn("delete_file", "Delete a file or folder (moves it to the Recycle Bin). Destructive — Aadi will be asked to confirm first.", {"path": _S}, ["path"]),
     _fn("list_directory", "List contents of a folder.", {"path": _S}),
     _fn("search_web", "Search the internet for real-time information, news, facts, or prices.", {"query": _S}, ["query"]),
-    _fn("get_weather", "Get the current temperature in Lancaster, PA in Fahrenheit. Always use this for weather questions instead of search_web — it's the exact same source as the desktop widget, so the number always matches what Aadi sees on screen."),
+    _fn("get_weather", "Get the current temperature in Fahrenheit. Always use this for weather questions instead of search_web. Pass location ONLY when Aadi asks about somewhere other than home (e.g. while traveling); omit it for home weather — that's the exact same source as the desktop widget, so the number always matches what Aadi sees on screen.", {"location": _S}),
     _fn("scrape_url", "Fetch and read the text content of a specific web page URL.", {"url": _S}, ["url"]),
     _fn("run_shell", "Execute a shell or PowerShell command.", {"command": _S}, ["command"]),
     _fn("system_control", "Screenshot/volume/brightness/power. See system_control controls above.", {"control": _S, "value": _I}, ["control"]),
