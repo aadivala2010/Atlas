@@ -182,12 +182,15 @@ function App() {
   const [toolStatus, setToolStatus] = useState('')
   const [theme, setTheme] = useState('dark')
   const [wallpaper, setWallpaper] = useState(0)
+  const [prevWallpaper, setPrevWallpaper] = useState(null) // outgoing video, kept mounted under the incoming one for the crossfade
+  const [bgReady, setBgReady] = useState(false)            // incoming video has decoded a frame — only then is it safe to fade it in
   const [bgBright, setBgBright] = useState(false) // sampled video luminance — drives adaptive chrome contrast
   const videoRef = useRef(null)
   const [voiceEnabled, setVoiceEnabled] = useState(false) // TTS output only — Atlas can speak replies; there is no voice INPUT
   const [weather, setWeather] = useState(null) // { tempF, icon, label } | { error:true } | null (loading)
   const [suggPool] = useState(() => shuffled(SUGGESTION_POOL)) // fixed random order for this session
   const [suggStart, setSuggStart] = useState(0)                // window offset, advances on a timer
+  const [chipsIn, setChipsIn] = useState(true)                 // false = mid-rotation fade-out; swap happens while invisible
   const [pendingAction, setPendingAction] = useState(null)     // {type:'confirm',desc} | {type:'build',capability} — echoed straight from the server, no local approve/deny logic
   const [showControls, setShowControls] = useState(false)      // Control Center overlay panel (theme/wallpaper/weather), opened from the dock
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
@@ -279,11 +282,28 @@ function App() {
 
   // Rotate the visible 4 suggestion pills while the empty state is showing, so
   // it isn't always the same four. Only runs when they're actually on screen.
+  // The swap is done behind a fade — re-keying them in place would pop the old
+  // set out on the same frame the new set starts fading in.
   useEffect(() => {
     if (messages.length > 1 || isProcessing) return
-    const id = setInterval(() => setSuggStart(s => (s + 4) % SUGGESTION_POOL.length), 6500)
-    return () => clearInterval(id)
+    let swap
+    const id = setInterval(() => {
+      setChipsIn(false)
+      swap = setTimeout(() => {
+        setSuggStart(s => (s + 4) % SUGGESTION_POOL.length)
+        setChipsIn(true)
+      }, 320) // must outlast the .3s fade-out so the swap is never seen
+    }, 6500)
+    return () => { clearInterval(id); clearTimeout(swap) }
   }, [messages.length, isProcessing])
+
+  // Drop the outgoing wallpaper only once the incoming one has fully faded over
+  // it, so its removal is invisible rather than a cut.
+  useEffect(() => {
+    if (prevWallpaper === null || !bgReady) return
+    const id = setTimeout(() => setPrevWallpaper(null), 800)
+    return () => clearTimeout(id)
+  }, [prevWallpaper, bgReady])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -768,8 +788,7 @@ function App() {
 
     const wallpaperMatch = /^\/([1-9]\d*)$/.exec(text)
     if (wallpaperMatch) {
-      const i = Number(wallpaperMatch[1]) - 1
-      if (i < WALLPAPERS.length) setWallpaper(i)
+      changeWallpaper(Number(wallpaperMatch[1]) - 1)
       return
     }
 
@@ -818,8 +837,18 @@ function App() {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() }
   }
 
-  // Whether Atlas speaks replies (TTS output) — toggled from the dock.
+  // Whether Atlas speaks replies (TTS output) — toggled from the island.
   const toggleVoice = () => { if (voiceEnabled) stopSpeaking(); setVoiceEnabled(v => !v) }
+
+  // The one way to change wallpaper — hands the outgoing index to the crossfade
+  // layer instead of swapping the src underneath a single <video>, which cuts
+  // to black while the new file decodes.
+  const changeWallpaper = (i) => {
+    if (i === wallpaper || i >= WALLPAPERS.length) return
+    setPrevWallpaper(wallpaper)
+    setBgReady(false)
+    setWallpaper(i)
+  }
 
   const showSuggestions = messages.length <= 1 && !isProcessing
   const visibleSuggestions = Array.from({ length: 4 }, (_, i) => suggPool[(suggStart + i) % suggPool.length])
@@ -833,12 +862,21 @@ function App() {
   return (
     <div className={`app-shell${voiceMode ? ' voice-mode' : ''}`}>
       <div className="bg-layer">
+        {prevWallpaper !== null && (
+          <video
+            key={`prev-${prevWallpaper}`}
+            className="bg-video prev"
+            src={`${import.meta.env.BASE_URL}live-bg/${WALLPAPERS[prevWallpaper]}`}
+            autoPlay loop muted playsInline
+          />
+        )}
         <video
           ref={videoRef}
           key={wallpaper}
-          className="bg-video"
+          className={`bg-video${bgReady ? ' ready' : ''}`}
           src={`${import.meta.env.BASE_URL}live-bg/${WALLPAPERS[wallpaper]}`}
           autoPlay loop muted playsInline
+          onLoadedData={() => setBgReady(true)}
           // Belt-and-suspenders: the native `loop` attribute has been
           // observed not restarting these files in Electron's Chromium —
           // 'ended' never fires at all for a video actually honoring loop,
@@ -848,67 +886,64 @@ function App() {
       </div>
 
       <div className="ui-layer" data-theme={theme} data-adaptive={bgBright ? 'bright' : 'dim'} data-wallpaper={wallpaper}>
-        <div className="brand-pill">
-          <span className="brand-name">ATLAS</span>
-        </div>
+        {/* Dynamic-island: one element that morphs between the collapsed pill and
+            the open Control Center. The panel stays mounted at all times — the
+            grid row collapses to 0fr — so both directions animate. */}
+        <div className={`island${showControls ? ' expanded' : ''}`}>
+          <nav className="island-bar" aria-label="Atlas controls">
+            <button
+              className={`dock-btn ${voiceMode ? 'active' : ''}`}
+              onClick={toggleVoiceMode}
+              title={voiceMode ? 'Exit voice mode (Shift+Tab+V)' : 'Voice mode (Shift+Tab+V)'}
+              aria-label={voiceMode ? 'Exit voice mode' : 'Enter voice mode'}
+              aria-pressed={voiceMode}
+            >{ICONS.mic}</button>
+            <button
+              className={`dock-btn ${voiceEnabled ? 'active' : ''}`}
+              onClick={toggleVoice}
+              title={voiceEnabled ? 'Spoken replies on' : 'Spoken replies off'}
+              aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'}
+              aria-pressed={voiceEnabled}
+            >{voiceEnabled ? ICONS.volume : ICONS.volumeOff}</button>
+            <div className="dock-sep" />
+            <button
+              className={`dock-btn ${showControls ? 'active' : ''}`}
+              onClick={() => setShowControls(v => !v)}
+              title="Control Center"
+              aria-label="Toggle Control Center"
+              aria-expanded={showControls}
+            >{ICONS.sliders}</button>
+          </nav>
 
-        <nav className="dock" aria-label="Atlas controls">
-          <button
-            className={`dock-btn ${voiceMode ? 'active' : ''}`}
-            onClick={toggleVoiceMode}
-            title={voiceMode ? 'Exit voice mode (Shift+Tab+V)' : 'Voice mode (Shift+Tab+V)'}
-            aria-label={voiceMode ? 'Exit voice mode' : 'Enter voice mode'}
-            aria-pressed={voiceMode}
-          >{ICONS.mic}</button>
-          <button
-            className={`dock-btn ${voiceEnabled ? 'active' : ''}`}
-            onClick={toggleVoice}
-            title={voiceEnabled ? 'Spoken replies on' : 'Spoken replies off'}
-            aria-label={voiceEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'}
-            aria-pressed={voiceEnabled}
-          >{voiceEnabled ? ICONS.volume : ICONS.volumeOff}</button>
-          <div className="dock-sep" />
-          <button
-            className={`dock-btn ${showControls ? 'active' : ''}`}
-            onClick={() => setShowControls(v => !v)}
-            title="Control Center"
-            aria-label="Toggle Control Center"
-            aria-pressed={showControls}
-          >{ICONS.sliders}</button>
-        </nav>
-
-        {showControls && (
-          <div className="control-center">
-            <div className="cc-header">
-              <span>Control Center</span>
-              <button className="cc-close" onClick={() => setShowControls(false)} aria-label="Close Control Center">×</button>
-            </div>
-            <div className="cc-row">
-              <span className="cc-label">Appearance</span>
-              <div className="cc-seg">
-                <button className={theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}>Dark</button>
-                <button className={theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}>Light</button>
+          <div className="island-panel">
+            <div className="cc-inner">
+              <div className="cc-row">
+                <span className="cc-label">Appearance</span>
+                <div className="cc-seg">
+                  <button className={theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}>Dark</button>
+                  <button className={theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}>Light</button>
+                </div>
               </div>
-            </div>
-            <div className="cc-row">
-              <span className="cc-label">Wallpaper</span>
-              <div className="cc-wallpapers">
-                {WALLPAPER_META.map((w, i) => (
-                  <button key={w.label} className={`cc-wp ${wallpaper === i ? 'active' : ''}`} onClick={() => setWallpaper(i)}>
-                    {ICONS[w.icon]}<span>{w.label}</span>
-                  </button>
-                ))}
+              <div className="cc-row">
+                <span className="cc-label">Wallpaper</span>
+                <div className="cc-wallpapers">
+                  {WALLPAPER_META.map((w, i) => (
+                    <button key={w.label} className={`cc-wp ${wallpaper === i ? 'active' : ''}`} onClick={() => changeWallpaper(i)}>
+                      {ICONS[w.icon]}<span>{w.label}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-            <div className="cc-row">
-              <span className="cc-label">Weather · Lancaster, PA</span>
-              <div className="cc-weather-val">
-                {weather && !weather.error ? WX[weather.icon] : WX.cloudy}
-                <span>{weather && !weather.error ? `${weather.tempF}°F · ${weather.label}` : 'Unavailable'}</span>
+              <div className="cc-row">
+                <span className="cc-label">Weather · Lancaster, PA</span>
+                <div className="cc-weather-val">
+                  {weather && !weather.error ? WX[weather.icon] : WX.cloudy}
+                  <span>{weather && !weather.error ? `${weather.tempF}°F · ${weather.label}` : 'Unavailable'}</span>
+                </div>
               </div>
             </div>
           </div>
-        )}
+        </div>
         <div id="main">
           {/* Left: Chat */}
           <div id="chat-column">
@@ -920,7 +955,7 @@ function App() {
                 </div>
               ))}
               {showSuggestions && (
-                <div className="suggestions">
+                <div className={`suggestions${chipsIn ? '' : ' out'}`}>
                   {visibleSuggestions.map((s) => (
                     <button key={s.label} className="suggestion-chip" onClick={() => handleSend(s.prompt)}>
                       {ICONS[s.icon]}<span>{s.label}</span>

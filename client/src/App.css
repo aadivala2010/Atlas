@@ -13,6 +13,9 @@
   --t3: rgba(120,155,200,.35);
   --e1: cubic-bezier(.25,.46,.45,.94);
   --e2: cubic-bezier(.34,1.56,.64,1);
+  /* Long, flat-tailed decel for the island morph — no overshoot, since a
+     bounce on a growing box reads as a wobble rather than as spring. */
+  --e-island: cubic-bezier(.32,.72,0,1);
 }
 
 .ui-layer[data-theme="light"] {
@@ -84,11 +87,19 @@ html, body, #root {
   height: 100%;
 }
 
+/* Two layers, stacked. The outgoing one sits underneath at full opacity and the
+   incoming one fades over it — but only once it has decoded a frame, or the
+   crossfade would be to black. The outgoing layer unmounts after, unseen. */
 .bg-video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  opacity: 0;
+  transition: opacity .7s var(--e1);
 }
+.bg-video.ready, .bg-video.prev { opacity: 1; }
 
 .ui-layer {
   position: relative;
@@ -115,15 +126,15 @@ html, body, #root {
 }
 
 /* ─── CHAT COLUMN ─── */
-/* Full-bleed, no panel frame. The header bar is gone, so the brand pill (top)
-   and dock (left) float directly over this column — the padding here is only
-   what keeps message text out from under them. */
+/* Full-bleed, no panel frame. The header bar is gone and the island floats at
+   top-centre, so the padding here is only what keeps the first message clear
+   of the collapsed island (which bottoms out at 66px). */
 #chat-column {
   display: flex;
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  padding: 72px 0 0 72px;
+  padding: 64px 0 0;
   animation: appFadeIn 0.7s ease both;
 }
 
@@ -133,8 +144,8 @@ html, body, #root {
 #chat-column::before {
   content: '';
   position: absolute;
-  top: 56px;
-  left: 72px;
+  top: 48px;
+  left: 0;
   right: 0;
   height: 16px;
   z-index: 2;
@@ -145,77 +156,91 @@ html, body, #root {
   -webkit-mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.5) 55%, transparent 100%);
 }
 
-/* ─── BRAND PILL (top-left floating) ─── */
-.brand-pill {
-  position: absolute;
-  top: 20px;
-  left: 24px;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  padding: 11px 20px;
-  background: rgba(255,255,255,.08);
-  backdrop-filter: blur(42px) saturate(180%);
-  -webkit-backdrop-filter: blur(42px) saturate(180%);
-  border: 1px solid rgba(255,255,255,.16);
-  border-radius: 999px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 10px 30px rgba(0,0,0,.35);
-  animation: appFadeIn 0.7s ease both;
-}
-
-.brand-name {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: .32em;
-  color: var(--t1);
-  transition: color .3s, text-shadow .3s;
-}
-
-/* The brand mark and per-message labels sit directly on the video with no
-   background pill — a matching soft shadow keeps them legible even where the
-   adaptive fg color is close to a local bright/dark patch in the footage. */
-.ui-layer[data-adaptive="bright"] .brand-name,
+/* The per-message labels sit directly on the video with no background pill — a
+   matching soft shadow keeps them legible even where the adaptive fg color is
+   close to a local bright/dark patch in the footage. */
 .ui-layer[data-adaptive="bright"] .msg-who { text-shadow: 0 1px 3px rgba(255,255,255,.5); }
-.ui-layer[data-adaptive="dim"] .brand-name,
 .ui-layer[data-adaptive="dim"] .msg-who { text-shadow: 0 1px 3px rgba(0,0,0,.5); }
 
-.ui-layer[data-theme="light"] .brand-pill,
-.ui-layer[data-adaptive="bright"] .brand-pill { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 10px 26px rgba(0,0,0,.12); }
-.ui-layer[data-adaptive="dim"] .brand-pill { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 10px 30px rgba(0,0,0,.35); }
-
-/* ─── DOCK (visionOS-style floating control dock, left edge) ─── */
-.dock {
+/* ─── DYNAMIC ISLAND (top-centre; the pill morphs open into the Control
+   Centre rather than popping a separate panel, so there is one continuous
+   shape the whole time and nothing ever mounts/unmounts mid-view). ─── */
+.island {
   position: absolute;
-  top: 50%;
-  left: 22px;
-  transform: translateY(-50%);
-  z-index: 5;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 9px;
-  background: rgba(255,255,255,.07);
-  backdrop-filter: blur(42px) saturate(180%);
-  -webkit-backdrop-filter: blur(42px) saturate(180%);
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: 172px;
+  /* Row 2 goes 0fr -> 1fr: the one reliable way to animate to content height
+     without hard-coding it (height:auto is not interpolable). */
+  display: grid;
+  grid-template-rows: auto 0fr;
+  overflow: hidden;
+  background: rgba(20,22,28,.55);
+  backdrop-filter: blur(44px) saturate(180%);
+  -webkit-backdrop-filter: blur(44px) saturate(180%);
   border: 1px solid rgba(255,255,255,.14);
-  border-radius: 26px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 14px 44px rgba(0,0,0,.4);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 14px 44px rgba(0,0,0,.4);
+  transition:
+    width .46s var(--e-island),
+    grid-template-rows .46s var(--e-island),
+    border-radius .46s var(--e-island),
+    background .3s var(--e1), border-color .3s var(--e1), box-shadow .3s var(--e1);
   animation: appFadeIn 0.7s ease both;
 }
+.island.expanded {
+  width: 296px;
+  grid-template-rows: auto 1fr;
+  border-radius: 26px;
+}
 
-.dock-sep { width: 20px; height: 1px; background: rgba(255,255,255,.14); margin: 2px 0; }
+.island-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 9px;
+}
+
+/* min-height:0 lets the 0fr row actually collapse; visibility (not display)
+   keeps the collapsed controls out of the tab order without killing the
+   transition — it flips only after the collapse has finished. */
+.island-panel {
+  overflow: hidden;
+  min-height: 0;
+  visibility: hidden;
+  transition: visibility 0s .46s;
+}
+.island.expanded .island-panel { visibility: visible; transition: visibility 0s 0s; }
+
+.cc-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 2px 16px 16px;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity .26s var(--e1), transform .26s var(--e1);
+}
+/* Content lags the box on the way open (box leads, content follows) and leads
+   it on the way closed — that ordering is what stops the morph reading as a pop. */
+.island.expanded .cc-inner { opacity: 1; transform: translateY(0); transition-delay: .14s; }
+
+.dock-sep { width: 1px; height: 20px; background: rgba(255,255,255,.14); margin: 0 2px; flex-shrink: 0; }
 
 .dock-btn {
   width: 40px; height: 40px;
+  flex-shrink: 0;
   display: grid; place-items: center;
   background: transparent;
   border: none;
   border-radius: 14px;
   color: var(--t2);
   cursor: pointer;
-  transition: color .18s, background .18s, transform .15s var(--e2), box-shadow .18s;
+  transition: color .22s var(--e1), background .22s var(--e1), transform .15s var(--e2), box-shadow .22s var(--e1);
 }
 .dock-btn svg { width: 19px; height: 19px; }
 .dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); transform: scale(1.08); }
@@ -226,57 +251,28 @@ html, body, #root {
   box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 0 0 1px var(--a-dim), 0 2px 16px var(--a-dim);
 }
 
-.ui-layer[data-theme="light"] .dock,
-.ui-layer[data-adaptive="bright"] .dock { background: rgba(255,255,255,.45); border-color: rgba(255,255,255,.7); box-shadow: inset 0 1px 0 rgba(255,255,255,.7), 0 14px 36px rgba(0,0,0,.12); }
+.ui-layer[data-theme="light"] .island,
+.ui-layer[data-adaptive="bright"] .island { background: rgba(255,255,255,.6); border-color: rgba(255,255,255,.8); box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 14px 36px rgba(0,0,0,.14); }
 .ui-layer[data-theme="light"] .dock-btn:hover,
-.ui-layer[data-adaptive="bright"] .dock-btn:hover { color: #1f2937; background: rgba(255,255,255,.4); }
-.ui-layer[data-adaptive="dim"] .dock { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -6px 10px -6px rgba(0,0,0,.3), 0 14px 44px rgba(0,0,0,.4); }
+.ui-layer[data-adaptive="bright"] .dock-btn:hover { color: #1f2937; background: rgba(255,255,255,.45); }
+/* Actual video brightness wins over the manual theme, same as #input-bar: a dark
+   wallpaper forces --t1/--t2/--t3 light, so the island must stay dark glass or
+   that light text lands on a white surface and disappears. */
+.ui-layer[data-adaptive="dim"] .island { background: rgba(20,22,28,.55); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 14px 44px rgba(0,0,0,.4); }
 .ui-layer[data-adaptive="dim"] .dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); }
 
-/* Wallpapers /1 and /2 wash chrome out see-thru — same override pattern as #input-bar / sent bubbles. */
-.ui-layer[data-wallpaper="0"] .dock,
-.ui-layer[data-wallpaper="1"] .dock,
-.ui-layer[data-wallpaper="0"] .brand-pill,
-.ui-layer[data-wallpaper="1"] .brand-pill {
-  background: rgba(30,32,38,.55);
-  border-color: rgba(255,255,255,.22);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 10px 30px rgba(0,0,0,.4);
-}
-
-/* ─── CONTROL CENTER (floating spatial panel, opened from the dock) ─── */
-.control-center {
-  position: absolute;
-  top: 20px;
-  right: 24px;
-  z-index: 6;
-  width: 260px;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  background: rgba(20,22,28,.55);
-  backdrop-filter: blur(48px) saturate(180%);
-  -webkit-backdrop-filter: blur(48px) saturate(180%);
-  border: 1px solid rgba(255,255,255,.16);
-  border-radius: 22px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 24px 64px rgba(0,0,0,.5);
-  animation: panelPop .22s var(--e2) both;
-}
-@keyframes panelPop {
-  from { opacity: 0; transform: translateY(-6px) scale(.96); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
-}
-.ui-layer[data-theme="light"] .control-center,
-.ui-layer[data-adaptive="bright"] .control-center { background: rgba(255,255,255,.7); border-color: rgba(255,255,255,.85); box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 24px 54px rgba(0,0,0,.16); }
-/* Actual video brightness wins over the manual theme, same as .dock/#input-bar:
-   a dark wallpaper forces --t1/--t2/--t3 light, so the panel must stay dark
-   glass or that light text lands on a white surface and disappears. */
-.ui-layer[data-adaptive="dim"] .control-center { background: rgba(20,22,28,.55); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 24px 64px rgba(0,0,0,.5); }
-
-.cc-header { display: flex; align-items: center; justify-content: space-between; }
-.cc-header span { font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--t2); }
-.cc-close { width: 22px; height: 22px; display: grid; place-items: center; background: rgba(255,255,255,.08); border: none; border-radius: 50%; color: var(--t2); cursor: pointer; font-size: 15px; line-height: 1; }
-.cc-close:hover { color: var(--t1); background: rgba(255,255,255,.16); }
+/* Active-state text follows the island's own surface, not the theme: --a-light
+   is tuned for dark glass and falls to ~2:1 once the island goes white, so the
+   bright surface needs the deep accent instead. */
+.ui-layer[data-theme="light"] .dock-btn.active,
+.ui-layer[data-adaptive="bright"] .dock-btn.active,
+.ui-layer[data-theme="light"] .cc-wp.active,
+.ui-layer[data-adaptive="bright"] .cc-wp.active,
+.ui-layer[data-theme="light"] .cc-seg button.active,
+.ui-layer[data-adaptive="bright"] .cc-seg button.active { color: var(--a); }
+.ui-layer[data-adaptive="dim"] .dock-btn.active,
+.ui-layer[data-adaptive="dim"] .cc-wp.active,
+.ui-layer[data-adaptive="dim"] .cc-seg button.active { color: var(--a-light); }
 
 .cc-row { display: flex; flex-direction: column; gap: 8px; }
 .cc-label { font-family: 'DM Sans', sans-serif; font-size: 11px; font-weight: 500; color: var(--t3); }
@@ -302,7 +298,9 @@ html, body, #root {
   gap: 10px;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 0 20px 10px;
+  /* 12px top clears the mask below — without it the first message's label sits
+     inside the fade and renders half-visible. */
+  padding: 12px 20px 10px;
   scroll-behavior: smooth;
   user-select: text;
   min-height: 0;
@@ -346,6 +344,7 @@ html, body, #root {
   letter-spacing: .22em;
   text-transform: uppercase;
   color: var(--t3);
+  transition: color .3s var(--e1), text-shadow .3s var(--e1);
 }
 
 .msg.user .msg-who { color: var(--a-dim); }
@@ -363,6 +362,9 @@ html, body, #root {
   overflow-wrap: anywhere;
   word-break: break-word;
   min-width: 0;
+  /* Theme/wallpaper switches swap these via CSS vars — without a transition the
+     bubbles hard-cut while the wallpaper behind them is still crossfading. */
+  transition: background .3s var(--e1), border-color .3s var(--e1), color .3s var(--e1), box-shadow .3s var(--e1), text-shadow .3s var(--e1);
 }
 
 .msg.ai .msg-bubble, .msg.user .msg-bubble {
@@ -540,7 +542,7 @@ html, body, #root {
    the chat panel would just get it cut off. Instead: hide the chat panel and
    let the robot's own panel take the full width, then center inside that —
    no edge left to clip against. Vertical position is untouched on purpose. */
-.voice-mode .brand-pill,
+/* The island stays — it is the only way back out of voice mode. */
 .voice-mode #chat-column {
   display: none;
 }
@@ -558,9 +560,15 @@ html, body, #root {
   margin-top: 6px;
   padding: 2px 5px;
   align-self: flex-start;
-  animation: msgIn .4s var(--e1) both;
+  /* `backwards`, not `both`: with `both` the fill keeps opacity under the
+     animation's control forever and the rotation transition below is ignored. */
+  animation: msgIn .4s var(--e1) backwards;
   animation-delay: .12s;
+  transition: opacity .3s var(--e1);
 }
+/* The 4 chips swap on a timer — fade the group out and back rather than letting
+   the old set vanish the instant React re-keys them. */
+.suggestions.out { opacity: 0; }
 
 .suggestion-chip {
   display: flex;
@@ -578,8 +586,7 @@ html, body, #root {
   padding: 8px 14px;
   cursor: pointer;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 2px 12px rgba(0,0,0,.25);
-  transition: color .18s, border-color .18s, background .18s, transform .15s var(--e2), box-shadow .18s;
-  animation: msgIn .35s var(--e1) both;
+  transition: color .22s var(--e1), border-color .22s var(--e1), background .22s var(--e1), transform .15s var(--e2), box-shadow .22s var(--e1);
 }
 .suggestion-chip svg { width: 14px; height: 14px; color: var(--a-light); flex-shrink: 0; }
 .suggestion-chip:hover {
