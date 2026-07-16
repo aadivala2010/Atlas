@@ -529,6 +529,7 @@ def _confirm_new_window(app_name, before_titles, result):
 _pw_instance = None
 _pw_browser = None
 _pw_page = None
+_pw_attached = False  # True when _pw_browser is Aadi's real Chrome (CDP), not a launched one
 
 # ── Reminders ─────────────────────────────────────────────────────────────────
 # Persisted to disk so a bridge restart doesn't silently drop pending
@@ -2512,19 +2513,57 @@ async def _dispatch_action_inner(req: CommandRequest):
             if not HAS_PLAYWRIGHT:
                 return {"status": "error", "message": "Playwright not installed. Run: pip install playwright && playwright install chromium"}
             op = data.get("operation", "").lower()
-            global _pw_instance, _pw_browser, _pw_page
+            global _pw_instance, _pw_browser, _pw_page, _pw_attached
 
             async def _ensure_browser():
-                global _pw_instance, _pw_browser, _pw_page
+                # Attach to Aadi's real, already-logged-in Chrome over CDP instead
+                # of launching a fresh profile-less Chromium — without this every
+                # site requiring a login (Gmail, Schoology, Discord...) just hit a
+                # login wall and automation was useless for anything but public pages.
+                global _pw_instance, _pw_browser, _pw_page, _pw_attached
                 if _pw_browser is None or not _pw_browser.is_connected():
-                    _pw_instance = await async_playwright().start()
+                    if _pw_instance is None:
+                        _pw_instance = await async_playwright().start()
                     try:
-                        _pw_browser = await _pw_instance.chromium.launch(headless=False, channel="chrome")
+                        _pw_browser = await _pw_instance.chromium.connect_over_cdp("http://127.0.0.1:9222")
+                        _pw_attached = True
                     except Exception:
-                        # Installed Chrome channel unavailable — fall back to bundled Chromium
-                        _pw_browser = await _pw_instance.chromium.launch(headless=False)
+                        _pw_attached = False
+                        chrome_running = HAS_PSUTIL and any(
+                            (p.info["name"] or "").lower() == "chrome.exe"
+                            for p in psutil.process_iter(["name"]))
+                        if not chrome_running:
+                            chrome_exe = next((p for p in (
+                                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                                os.path.join(USER_ROOT, r"AppData\Local\Google\Chrome\Application\chrome.exe"),
+                            ) if os.path.isfile(p)), None)
+                            if chrome_exe:
+                                subprocess.Popen([chrome_exe, "--remote-debugging-port=9222", "--restore-last-session"])
+                                for _ in range(20):
+                                    await asyncio.sleep(0.5)
+                                    try:
+                                        _pw_browser = await _pw_instance.chromium.connect_over_cdp("http://127.0.0.1:9222")
+                                        _pw_attached = True
+                                        break
+                                    except Exception:
+                                        pass
+                        if _pw_browser is None or not _pw_browser.is_connected():
+                            # Chrome is running without the debug port (or isn't
+                            # installed) — fall back to a fresh Chromium so
+                            # automation still works, just logged out.
+                            try:
+                                _pw_browser = await _pw_instance.chromium.launch(headless=False, channel="chrome")
+                            except Exception:
+                                _pw_browser = await _pw_instance.chromium.launch(headless=False)
                 if _pw_page is None or _pw_page.is_closed():
-                    _pw_page = await _pw_browser.new_page()
+                    ctxs = _pw_browser.contexts
+                    if ctxs and ctxs[0].pages:
+                        _pw_page = ctxs[0].pages[-1]  # reuse the real profile's window
+                    elif ctxs:
+                        _pw_page = await ctxs[0].new_page()
+                    else:
+                        _pw_page = await _pw_browser.new_page()
                 return _pw_page
 
             # NOTE: this endpoint is already running inside the FastAPI/uvicorn event
@@ -2603,13 +2642,21 @@ async def _dispatch_action_inner(req: CommandRequest):
                 return {"status": "success", "output": "\n".join(texts)}
 
             elif op == "close":
-                if _pw_page and not _pw_page.is_closed():
-                    await _pw_page.close()
-                if _pw_browser:
-                    await _pw_browser.close()
+                # Never close Aadi's real Chrome out from under him — only close
+                # the tab/instance Atlas itself opened, and skip the browser-level
+                # close entirely when we're just attached to his running Chrome.
+                if _pw_attached:
+                    if _pw_page and not _pw_page.is_closed():
+                        await _pw_page.close()
+                else:
+                    if _pw_page and not _pw_page.is_closed():
+                        await _pw_page.close()
+                    if _pw_browser:
+                        await _pw_browser.close()
                 if _pw_instance:
                     await _pw_instance.stop()
                 _pw_page = _pw_browser = _pw_instance = None
+                _pw_attached = False
                 return {"status": "success", "message": "Browser closed"}
 
             return {"status": "error", "message": f"Unknown browser operation: {op}"}
