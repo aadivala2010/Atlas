@@ -869,6 +869,27 @@ async def proactive_enqueue(msg: ProactiveMsg):
     return {"status": "queued", "pending": len(_proactive_queue)}
 
 
+# ── Background jobs ───────────────────────────────────────────────────────────
+# Long-running tool calls (a multi-minute clip download) used to block the
+# agent's single lock — freezing desktop/Telegram/voice for everyone until it
+# finished. These run as fire-and-forget asyncio tasks instead; completion is
+# pushed through the same proactive-delivery path (desktop queue above, or a
+# toast) so nothing needs polling and no extra LLM call is spent on it.
+_jobs: dict = {}  # id -> {"desc": str, "status": "running"|"done"|"failed", "result": str, "started": float}
+
+def _finish_job(job_id, status, result_text):
+    _jobs[job_id]["status"] = status
+    _jobs[job_id]["result"] = result_text[:500]
+    note = ("Done: " if status == "done" else "FAILED: ") + _jobs[job_id]["desc"] + " — " + result_text[:200]
+    _proactive_queue.append(note)
+    del _proactive_queue[:-20]
+    if HAS_TOAST:
+        try:
+            ToastNotifier().show_toast("Atlas", note[:250], duration=10, threaded=True)
+        except Exception:
+            pass
+
+
 @app.post("/api/execute")
 async def execute_action(req: CommandRequest):
     # open_app has ~10 success returns scattered through its branch, all of
@@ -922,8 +943,35 @@ async def _dispatch_action_inner(req: CommandRequest):
         # ── 1b. DOWNLOAD CLIP ─────────────────────────────────────────────────
         elif action == "download_clip":
             import editing
-            # yt-dlp download blocks for seconds — keep the event loop free.
-            return await asyncio.to_thread(editing.download_clip, data.get("query", ""))
+            # yt-dlp downloads take minutes, not seconds — run as a tracked
+            # background job instead of blocking the agent's single lock (which
+            # used to freeze every channel for the whole download).
+            query = data.get("query", "")
+            job_id = uuid.uuid4().hex[:8]
+            _jobs[job_id] = {"desc": f"download clip: {query}", "status": "running", "result": "", "started": time.time()}
+
+            async def _run_download():
+                try:
+                    result = await asyncio.to_thread(editing.download_clip, query)
+                    ok = isinstance(result, dict) and result.get("status") == "success"
+                    _finish_job(job_id, "done" if ok else "failed",
+                                (result.get("message") or result.get("output") or str(result)) if isinstance(result, dict) else str(result))
+                except Exception as e:
+                    _finish_job(job_id, "failed", str(e))
+
+            asyncio.get_running_loop().create_task(_run_download())
+            return {"status": "success",
+                    "message": f"Download started in the background (job {job_id}). Tell Aadi it's downloading and he'll get a notification when it's done — do NOT claim it's already downloaded."}
+
+        # ── 1c. CHECK BACKGROUND JOBS ────────────────────────────────────────
+        elif action == "check_jobs":
+            if not _jobs:
+                return {"status": "success", "output": "No background jobs."}
+            lines = []
+            for jid, j in list(_jobs.items())[-10:]:
+                age = int(time.time() - j["started"])
+                lines.append(f"[{jid}] {j['status']} ({age}s): {j['desc']}" + (f" -> {j['result']}" if j["result"] else ""))
+            return {"status": "success", "output": "\n".join(lines)}
 
         # ── 2. SEARCH WEB ────────────────────────────────────────────────────
         elif action == "search_web":
