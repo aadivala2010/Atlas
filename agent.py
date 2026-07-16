@@ -191,6 +191,10 @@ def is_affirmative(text: str) -> bool:
     return bool(_AFFIRMATIVE.match((text or "").strip()))
 
 
+def is_negative(text: str) -> bool:
+    return bool(_NEGATIVE.match((text or "").strip()))
+
+
 def get_status() -> dict:
     return dict(_status)
 
@@ -413,6 +417,7 @@ async def handle_message(text: str, channel: str) -> dict:
             _record("user", text, channel)
 
             # A confirm/build question is open — this message is the answer.
+            cancelled_note = None
             if _pending is not None:
                 pend = _pending
                 _pending = None
@@ -426,15 +431,31 @@ async def handle_message(text: str, channel: str) -> dict:
                         reply = await _bridge(pend["action"], pend["data"])
                         tools_used = [pend["action"]]
                     reply = clean_text(str(reply))
-                else:
+                    _record("ai", reply, channel)
+                    return {"text": reply, "pending": None, "tools_used": tools_used}
+                elif is_negative(text):
                     reply = "Okay, skipped that — nothing changed." if pend["type"] == "confirm" else "No worries, skipping that."
-                _record("ai", reply, channel)
-                return {"text": reply, "pending": None, "tools_used": tools_used}
+                    _record("ai", reply, channel)
+                    return {"text": reply, "pending": None, "tools_used": tools_used}
+                else:
+                    # Not a clear yes/no — cancel the pending action but don't
+                    # discard the message. Fall through to a normal turn so
+                    # questions ("wait, which file?") get answered and requests
+                    # to modify the action ("yes but only in Downloads") get seen.
+                    what = pend.get("desc") or pend.get("capability", "")
+                    cancelled_note = (
+                        "(You had asked: \"" + what + "\" — Aadi replied with something "
+                        "other than yes/no, so that action was NOT run. Respond to what "
+                        "he actually said; re-propose the action with changed details if "
+                        "that's what he wants.)"
+                    )
 
             offer_ctx = await asyncio.to_thread(consume_pattern_offer)
             history = list(_history)
             if offer_ctx:
                 history.append({"role": "assistant", "content": offer_ctx})
+            if cancelled_note:
+                history.append({"role": "assistant", "content": cancelled_note})
             history.append({"role": "user", "content": text})
 
             use_tools = should_use_tools(text) or bool(offer_ctx)
