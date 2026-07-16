@@ -15,10 +15,11 @@ import json
 import os
 import re
 import time
+import uuid
 from datetime import date, datetime
 
 from personality import PERSONALITY
-from proactive import extract_facts, load_memory, save_memory
+from proactive import deliver_proactive, extract_facts, load_memory, save_memory
 
 # ── Injected by bridge.py's configure() ────────────────────────────────────────
 # Reusing bridge's own OpenAI<->Gemini conversion instead of reimplementing it
@@ -74,6 +75,8 @@ VOICE: Talk like you're texting Aadi — warm, casual, short, the SAME way regar
 EMAIL: send_email needs a real subject AND body from Aadi. If he asks you to email someone without giving both, do NOT call send_email and do NOT invent content — ask him for the subject and body first, then send exactly what he provides. If he asks you to email a FILE, you MUST set attachment_path to that file's real path in the SAME send_email call — never write a body like "here's the file" without attachment_path, the email would go out empty. If you don't know the exact path, find it (list_directory/search_files) or ask; don't claim it was sent until send_email returns success.
 
 MISSING TOOL (HARD RULE, overrides all other behavior): If Aadi asks you to DO something and no tool above can do it, you MUST call request_new_tool with a one-sentence description — do not just say "I can't do that" or offer a workaround instead. Call request_new_tool FIRST, every time, no exceptions. NEVER open an app as a workaround for a missing ability — it will not work and wastes minutes; call request_new_tool instead. Other examples: converting a file to a format you have no tool for, posting to a site you have no tool for, generating an image. Never call it for something an existing tool already covers.
+
+BACKGROUND WORK: For an open-ended or multi-step goal Aadi wants handled without walking through it live ("book me a table", "clean up my whole Downloads folder"), call autonomous_task — it asks him once, then runs unattended and messages him when done or stuck. Don't use it for anything a single tool already answers directly. reminder_ops also takes optional repeat ("daily", "weekly", or a number of minutes) and action (a goal to run instead of just notifying) — use those for standing automations Aadi wants to recur ("every morning check my inbox and text me"), plain reminder_ops for one-shot notifications. A destructive step inside ANY background run (autonomous_task or a fired routine) still pauses for a real yes/no exactly like live chat — never treat "it's running unattended" as skipping that confirmation.
 
 LEARNING: When Aadi corrects you ("I meant the app, not the website") or says "from now on / whenever I say X do Y / remember to ...", call save_preference with one clear one-line rule, then confirm. Any SAVED USER PREFERENCES shown below OVERRIDE your defaults; when one applies, follow it SILENTLY — never tell Aadi you're using a saved preference, never quote it, never cite an id. Just act as if it were your natural behavior.
 
@@ -159,6 +162,7 @@ TOOLS = [
     _fn("reply_email", "Reply to an email by [uid]. Needs the reply text from Aadi — never invent it.", {"uid": _S, "body": _S}, ["uid", "body"]),
     _fn("save_preference", "Permanently remember a correction or standing rule from Aadi. Use whenever he corrects you or tells you to remember something for the future.", {"rule": _S}, ["rule"]),
     _fn("request_new_tool", "Call ONLY when no existing tool can do what Aadi asked. Describe the missing ability in one sentence. Asks Aadi for permission to have Claude Code build it — does not build anything itself.", {"capability": _S}, ["capability"]),
+    _fn("autonomous_task", "For an open-ended, multi-step, or long-running goal Aadi wants done without walking through it step by step ('book me a table on OpenTable', 'clean up and organize my whole Downloads folder') — Atlas plans and works it to completion on its own in the background using whatever tools it takes, and messages him when it's done or stuck. Asks Aadi for permission first, then runs unattended — does not block the conversation. NOT for anything a single existing tool already answers directly; only reach for this when the goal genuinely needs an extended, unsupervised, multi-step effort.", {"goal": _S}, ["goal"]),
     _fn("inspect_ui", "Your eyes: list a window's buttons/fields/controls with names and click coordinates. Inspect BEFORE clicking and re-inspect to verify results.", {"window": _S, "filter": _S}),
     _fn("click_element", "Click a control by its name from inspect_ui (always prefer this over control_mouse coordinates)", {"name": _S, "window": _S, "control_type": _S, "index": _I}, ["name"]),
     _fn("control_mouse", "Raw mouse at x/y — last resort, prefer click_element", {"operation": _S, "x": _N, "y": _N, "button": _S, "clicks": _I, "amount": _I, "origin_x": _N, "origin_y": _N}, ["operation"]),
@@ -175,8 +179,8 @@ TOOLS = [
     _fn("print_file", "Send a file to the default printer", {"path": _S}, ["path"]),
     _fn("notes_ops", "Persistent to-do/notes list: add, list, complete, delete. 'list' returns only pending (not-done) items by default; pass include_done=true to also see completed ones.",
         {"operation": _S, "text": _S, "id": _S, "include_done": _B}, ["operation"]),
-    _fn("reminder_ops", "Set, list, or cancel a reminder that fires as a desktop notification later. operation: set (with message, and either minutes/seconds for a relative delay OR at for a clock time like 'tomorrow at 9am' — compute the date yourself and pass ISO YYYY-MM-DDTHH:MM or 24h HH:MM), list, or cancel (with id). Reminders survive Atlas restarts.",
-        {"operation": _S, "message": _S, "minutes": _N, "seconds": _N, "at": _S, "id": _S}, ["operation"]),
+    _fn("reminder_ops", "Set, list, or cancel a reminder or standing routine. operation: set (with message, and either minutes/seconds for a relative delay OR at for a clock time like 'tomorrow at 9am' — compute the date yourself and pass ISO YYYY-MM-DDTHH:MM or 24h HH:MM), list, or cancel (with id). Optional repeat ('daily', 'weekly', or a number of minutes) makes it recur instead of firing once. Optional action (a natural-language goal) makes it run that goal through autonomous_task's engine when due, instead of just a notification — use this for standing automations ('every morning check my inbox and text me if anything urgent'). Reminders and routines survive Atlas restarts.",
+        {"operation": _S, "message": _S, "minutes": _N, "seconds": _N, "at": _S, "id": _S, "repeat": _S, "action": _S}, ["operation"]),
     _fn("find_duplicates", "Find (and optionally delete) duplicate files by content hash. See find_duplicates note above.", {"path": _S, "delete": _B, "min_size": _I}),
     _fn("download_clip", "Download a YouTube video into the editing clip library. Pass a plain description ('max verstappen 2023 british gp qualifying lap') or a URL; it finds the video, auto-sorts it into Aerospace/Cars/F1/Soccer/other, and saves it under Desktop\\Editing\\Clips. Use this whenever Aadi says he wants to download, save, or grab a video or clip — if he hasn't said which video yet, ask him first, then call this. Never claim to open Pexels or any other site — this is the only way you download videos. Runs in the background — after calling it, tell Aadi the download started; never say it finished. Check check_jobs if he asks whether it's done.", {"query": _S}, ["query"]),
     _fn("check_jobs", "List background jobs (like clip downloads) and whether they finished."),
@@ -232,6 +236,20 @@ MAX_HISTORY_MSGS = 16
 TOOL_RESULT_STORE_CAP = 800
 TOOL_RESULT_SEND_CAP = 4000
 MAX_TRANSCRIPT = 200
+
+# Background goals (autonomous_task / fired routines) run unattended, so they
+# get a much longer leash than a live chat turn — nobody's watching them tick.
+AUTONOMOUS_MAX_DEPTH = 30
+AUTONOMOUS_TIMEOUT_SECONDS = 600
+
+# Background job tracking for autonomous_task/routine runs — same shape as
+# bridge.py's own _jobs dict, merged into check_jobs from there. In-memory
+# only, like bridge's _jobs; a dead job after a restart just stops showing up.
+_auto_jobs: dict = {}
+
+
+def get_auto_jobs() -> dict:
+    return dict(_auto_jobs)
 
 _AFFIRMATIVE = re.compile(r"^(y|ya|yea|yeah|yep|yes|sure|ok|okay|do it|go|go ahead|please do|sounds good|confirm|yup|yes please|build it|make it)\b", re.IGNORECASE)
 _NEGATIVE = re.compile(r"^(n|no|nope|nah|don'?t|cancel|stop|forget it|nevermind|never ?mind|skip|leave it)\b", re.IGNORECASE)
@@ -355,16 +373,22 @@ def destructive_description(tool_name: str, args: dict) -> str | None:
 
 
 # ── The loop ─────────────────────────────────────────────────────────────────
-async def _run_loop(history: list[dict], depth: int, use_tools: bool, start_time: float, system_text: str, tools_used: list[str]) -> tuple[str, list[dict], dict | None]:
+async def _run_loop(history: list[dict], depth: int, use_tools: bool, start_time: float, system_text: str, tools_used: list[str],
+                     max_depth: int | None = None, timeout_seconds: float | None = None, call_history: list | None = None) -> tuple[str, list[dict], dict | None]:
     """Returns (final_text, new_history, pending). pending is set when a
     destructive step or a missing-tool request needs Aadi's yes/no before
     continuing — the turn ends there, nothing after it is persisted.
     system_text (preferences folded in) is computed once by the caller, not
     refetched on every recursive step. tools_used is appended to in place, so
-    the caller can report which tools ran this turn (the phone UI shows it)."""
+    the caller can report which tools ran this turn (the phone UI shows it).
+    max_depth/timeout_seconds override the module defaults for background
+    goals (run_background_goal), which get a much longer leash than a live
+    chat turn. call_history, when passed, tracks (tool, args) signatures
+    across the whole recursion so a loop repeating the same failing call can
+    be caught instead of spinning to the timeout."""
     global _pending
-    over_time = (time.monotonic() - start_time) > AGENT_TIMEOUT_SECONDS
-    last_step = depth >= MAX_TOOL_DEPTH - 1
+    over_time = (time.monotonic() - start_time) > (timeout_seconds or AGENT_TIMEOUT_SECONDS)
+    last_step = depth >= (max_depth or MAX_TOOL_DEPTH) - 1
     call_tools = use_tools and not over_time and not last_step
 
     tools = TOOLS + (_list_dynamic_tools() or []) if call_tools else []
@@ -387,6 +411,18 @@ async def _run_loop(history: list[dict], depth: int, use_tools: bool, start_time
             text = "That took longer than I expected, so I stopped there. Ask me again and I'll pick it back up."
         return text or "Done.", new_history, None
 
+    # Stuck-loop guard: if the same tool+args comes up 3 times in a row (only
+    # tracked when the caller passes a list — background goals do, live chat
+    # doesn't bother), stop instead of spinning to the timeout.
+    if call_history is not None:
+        for c in calls:
+            name_c = c.get("function", {}).get("name", "")
+            sig = f"{name_c}:{json.dumps(_tool_args(c), sort_keys=True)}"
+            if len(call_history) >= 2 and call_history[-1] == sig and call_history[-2] == sig:
+                return (f"Stuck — tried {name_c} the same way three times in a row with no new "
+                        f"result, stopping here instead of spinning.", new_history, None)
+            call_history.append(sig)
+
     # Missing-capability request.
     build_call = next((c for c in calls if c.get("function", {}).get("name") == "request_new_tool"), None)
     if build_call:
@@ -396,6 +432,17 @@ async def _run_loop(history: list[dict], depth: int, use_tools: bool, start_time
             _pending = {"type": "build", "capability": cap}
             return (f"I can't do that yet. Want me to have Claude Code build a tool for it?\n({cap})",
                     history, _pending)
+
+    # Autonomous-task request — same shape as the missing-capability pause
+    # above, just offering a background run instead of a build.
+    auto_call = next((c for c in calls if c.get("function", {}).get("name") == "autonomous_task"), None)
+    if auto_call:
+        args = _tool_args(auto_call)
+        goal = (args.get("goal") or "").strip()
+        if goal:
+            _pending = {"type": "autonomous_confirm", "goal": goal}
+            return (f"Want me to go work on that in the background? I'll message you when it's "
+                     f"done or stuck.\n({goal})", history, _pending)
 
     # Any destructive call pauses the whole turn for a yes/no.
     for c in calls:
@@ -431,7 +478,8 @@ async def _run_loop(history: list[dict], depth: int, use_tools: bool, start_time
     if len(calls) == 1 and name in _QUICK_CONFIRM_TOOLS and not content.startswith("ERROR"):
         return clean_text(content), new_history, None
 
-    return await _run_loop(new_history, depth + 1, True, start_time, system_text, tools_used)
+    return await _run_loop(new_history, depth + 1, True, start_time, system_text, tools_used,
+                            max_depth, timeout_seconds, call_history)
 
 
 def _tool_args(call: dict) -> dict:
@@ -456,6 +504,72 @@ def _slice_history(history: list[dict]) -> list[dict]:
     sliced = history[-MAX_HISTORY_MSGS:]
     first_user = next((i for i, m in enumerate(sliced) if m.get("role") == "user"), -1)
     return sliced if first_user <= 0 else sliced[first_user:]
+
+
+# ── Background goals ────────────────────────────────────────────────────────
+# The engine behind both autonomous_task and fired routines (proactive.py's
+# reminder-with-repeat) — a routine is just a goal handed to Atlas on a
+# schedule instead of via the tool call. Runs off its own LOCAL history, never
+# the shared _history/_lock: a run can take up to AUTONOMOUS_TIMEOUT_SECONDS
+# and live chat must not freeze for that long.
+# ponytail: a background run can drive the mouse/keyboard/browser at the same
+# time a live turn does — no shared desktop-action mutex. Fine for one user
+# who isn't usually running two automations at once; add a lock if that
+# collides in practice.
+async def run_background_goal(goal: str, job_id: str, source: str) -> None:
+    history: list[dict] = [{"role": "user", "content": goal}]
+    prefs_block = await _bridge("get_preferences", {})
+    if not prefs_block.startswith("SAVED USER PREFERENCES"):
+        prefs_block = ""
+    system_text = build_system_prompt(prefs_block)
+    facts_block = await asyncio.to_thread(_facts_block)
+    if facts_block:
+        system_text += "\n\n" + facts_block
+    system_text += ("\n\nBACKGROUND RUN: this is an unattended background task — nobody is "
+                     "watching it happen live. Work the goal to completion using whatever tools "
+                     "it takes. Your final reply should summarize what you actually did, since "
+                     "it's the only part Aadi will see.")
+
+    global _pending
+    snapshot = _pending
+    try:
+        text_out, _, pending = await _run_loop(
+            history, 0, True, time.monotonic(), system_text, [],
+            max_depth=AUTONOMOUS_MAX_DEPTH, timeout_seconds=AUTONOMOUS_TIMEOUT_SECONDS, call_history=[],
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        text_out, pending = f"Hit an error partway through ({str(exc)[:150]}) and stopped.", None
+
+    mem = load_memory()
+    chat_id = mem.get("telegram_chat_id")
+    started = _auto_jobs.get(job_id, {}).get("started", time.time())
+
+    if pending is not None:
+        if snapshot is not None:
+            # A live confirm was already waiting when this run finished — don't
+            # clobber it. The job's own pause just sits unresolved in the job
+            # dict; Aadi has to ask again once the live one is settled.
+            _pending = snapshot
+            note = " (something else is already waiting on your answer — I'll re-ask once that's clear.)"
+        else:
+            note = " Reply here to confirm."
+        _auto_jobs[job_id] = {"status": "waiting_confirmation", "goal": goal, "pending": pending, "source": source, "started": started}
+        heads_up = pending.get("desc") or pending.get("capability") or "do something"
+        msg = f"Background task paused — it wants to {heads_up}.{note}"
+    else:
+        text_out = clean_text(text_out)
+        _auto_jobs[job_id] = {"status": "done", "goal": goal, "result": text_out, "source": source, "started": started}
+        _record("assistant", text_out, source)
+        _save_state()
+        msg = f"Finished: {goal} — {text_out}"
+
+    if chat_id is not None:
+        try:
+            await deliver_proactive(chat_id, msg)
+        except Exception:
+            pass
 
 
 # ── Entry point ──────────────────────────────────────────────────────────────
@@ -483,6 +597,14 @@ async def handle_message(text: str, channel: str) -> dict:
                         reply = await _bridge("build_tool", {"capability": pend["capability"]})
                         await _bridge("reload_tools", {})
                         tools_used = ["build_tool"]
+                    elif pend["type"] == "autonomous_confirm":
+                        job_id = uuid.uuid4().hex[:8]
+                        _auto_jobs[job_id] = {"status": "running", "goal": pend["goal"], "source": channel, "started": time.time()}
+                        bg = asyncio.create_task(run_background_goal(pend["goal"], job_id, channel))
+                        _bg_tasks.add(bg)
+                        bg.add_done_callback(_bg_tasks.discard)
+                        reply = "On it — I'll let you know when it's done or stuck."
+                        tools_used = ["autonomous_task"]
                     else:
                         reply = await _bridge(pend["action"], pend["data"])
                         tools_used = [pend["action"]]

@@ -298,6 +298,17 @@ def _launch_from_index(entry):
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI()
 
+# Captured on startup so _reminder_worker (a plain sync thread, not a coroutine)
+# can hand a fired routine's action off to agent.run_background_goal via
+# asyncio.run_coroutine_threadsafe — the standard way to call async code from a
+# background thread.
+_main_loop: "asyncio.AbstractEventLoop | None" = None
+
+@app.on_event("startup")
+async def _capture_main_loop():
+    global _main_loop
+    _main_loop = asyncio.get_running_loop()
+
 # Only the Atlas client may call this API from a browser context. Binding to
 # 127.0.0.1 does NOT stop a malicious website in your browser from POSTing to
 # localhost:5000 (the browser itself is local) — and this API can run shell
@@ -555,22 +566,53 @@ def _save_reminders():
 
 _reminders.extend(_load_reminders())
 
+def _next_fire_at(current_fire_at: float, repeat: str) -> float:
+    repeat = (repeat or "").strip().lower()
+    if repeat == "daily":
+        return current_fire_at + 86400
+    if repeat == "weekly":
+        return current_fire_at + 7 * 86400
+    try:
+        return current_fire_at + float(repeat) * 60  # bare number = interval in minutes
+    except (TypeError, ValueError):
+        return current_fire_at + 86400  # unrecognized repeat value, fall back to daily
+
+
 def _reminder_worker():
     while True:
         time.sleep(5)
         now = time.time()
         due = []
+        touched = False
         with _reminders_lock:
-            still_pending = []
+            keep = []
             for r in _reminders:
-                (due if r["fire_at"] <= now else still_pending).append(r)
-            changed = len(still_pending) != len(_reminders)
-            _reminders[:] = still_pending
-            if changed:
+                if r["fire_at"] > now:
+                    keep.append(r)
+                    continue
+                if r.get("action") and _main_loop is None:
+                    # Startup race: this thread starts at import time, the event
+                    # loop isn't up yet. Retry shortly instead of dropping the routine.
+                    r["fire_at"] = now + 5
+                    keep.append(r)
+                    touched = True
+                    continue
+                due.append(r)
+                touched = True
+                if r.get("repeat"):
+                    r["fire_at"] = _next_fire_at(r["fire_at"], r["repeat"])
+                    keep.append(r)
+            _reminders[:] = keep
+            if touched:
                 _save_reminders()
         for r in due:
-            print(f"[reminder] {r['message']}")
-            if HAS_TOAST:
+            action = r.get("action")
+            if action:
+                print(f"[routine] firing: {action}")
+                asyncio.run_coroutine_threadsafe(agent.run_background_goal(action, r["id"], "routine"), _main_loop)
+            else:
+                print(f"[reminder] {r['message']}")
+            if r.get("message") and HAS_TOAST:
                 try:
                     ToastNotifier().show_toast("Atlas Reminder", r["message"], duration=15, threaded=True)
                 except Exception as e:
@@ -966,12 +1008,17 @@ async def _dispatch_action_inner(req: CommandRequest):
 
         # ── 1c. CHECK BACKGROUND JOBS ────────────────────────────────────────
         elif action == "check_jobs":
-            if not _jobs:
+            auto_jobs = agent.get_auto_jobs()
+            if not _jobs and not auto_jobs:
                 return {"status": "success", "output": "No background jobs."}
             lines = []
             for jid, j in list(_jobs.items())[-10:]:
                 age = int(time.time() - j["started"])
                 lines.append(f"[{jid}] {j['status']} ({age}s): {j['desc']}" + (f" -> {j['result']}" if j["result"] else ""))
+            for jid, j in list(auto_jobs.items())[-10:]:
+                age = int(time.time() - j.get("started", time.time()))
+                result = j.get("result") or ""
+                lines.append(f"[{jid}] {j['status']} ({age}s), {j.get('source','')}: {j['goal']}" + (f" -> {result}" if result else ""))
             return {"status": "success", "output": "\n".join(lines)}
 
         # ── 2. SEARCH WEB ────────────────────────────────────────────────────
@@ -2483,17 +2530,32 @@ async def _dispatch_action_inner(req: CommandRequest):
                     if delay <= 0:
                         return {"status": "error", "message": "Provide minutes and/or seconds greater than 0, or an 'at' time"}
                 reminder = {"id": uuid.uuid4().hex[:8], "message": message, "fire_at": time.time() + delay}
+                repeat = (data.get("repeat") or "").strip()
+                if repeat:
+                    reminder["repeat"] = repeat
+                action_goal = (data.get("action") or "").strip()
+                if action_goal:
+                    reminder["action"] = action_goal
                 with _reminders_lock:
                     _reminders.append(reminder)
                     _save_reminders()
-                return {"status": "success", "message": f"Reminder [{reminder['id']}] set for {delay:.0f}s from now: {message}"}
+                kind = "Routine" if (repeat or action_goal) else "Reminder"
+                repeat_note = f" (repeats {repeat})" if repeat else ""
+                return {"status": "success", "message": f"{kind} [{reminder['id']}] set for {delay:.0f}s from now{repeat_note}: {message}"}
             elif op == "list":
                 with _reminders_lock:
                     pending = sorted(_reminders, key=lambda r: r["fire_at"])
                 if not pending:
                     return {"status": "success", "output": "No pending reminders."}
                 now = time.time()
-                lines = [f"[{r['id']}] in {max(0, int(r['fire_at'] - now))}s: {r['message']}" for r in pending]
+                lines = []
+                for r in pending:
+                    tag = ""
+                    if r.get("repeat"):
+                        tag += f" [repeats {r['repeat']}]"
+                    if r.get("action"):
+                        tag += f" [routine: {r['action']}]"
+                    lines.append(f"[{r['id']}] in {max(0, int(r['fire_at'] - now))}s: {r['message']}{tag}")
                 return {"status": "success", "output": "\n".join(lines)}
             elif op == "cancel":
                 reminder_id = data.get("id", "")

@@ -16,9 +16,10 @@ from datetime import datetime
 _HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS_DIR = os.path.join(_HERE, "atlas_tools")
 
-# Claude Code's max wall-clock. A tool is small; if it's not done in 4 minutes
-# something is wrong and we should report back rather than hang Atlas.
-BUILD_TIMEOUT_SECONDS = 240
+# Claude Code's max wall-clock. Bumped from 4 to 8 minutes for --effort high
+# (slower, more thorough) and because this pipeline now also backs bigger asks
+# from autonomous tasks/routines, not just small one-off tools.
+BUILD_TIMEOUT_SECONDS = 480
 
 
 def find_claude() -> str | None:
@@ -94,7 +95,8 @@ def build_tool(capability: str) -> dict:
 
     try:
         proc = subprocess.run(
-            [claude, "-p", prompt, "--model", "sonnet", "--permission-mode", "acceptEdits"],
+            [claude, "-p", prompt, "--model", "claude-sonnet-5", "--effort", "high",
+             "--permission-mode", "auto"],
             cwd=_HERE,
             env=env,
             capture_output=True,
@@ -105,7 +107,7 @@ def build_tool(capability: str) -> dict:
             shell=claude.lower().endswith((".cmd", ".bat")),
         )
     except subprocess.TimeoutExpired:
-        return {"status": "error", "message": "Claude Code took too long (over 4 min) and I stopped it. Nothing was finalized."}
+        return {"status": "error", "message": "Claude Code took too long (over 8 min) and I stopped it. Nothing was finalized."}
     except Exception as e:
         return {"status": "error", "message": f"Couldn't run Claude Code: {e}"}
 
