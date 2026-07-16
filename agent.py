@@ -446,7 +446,17 @@ async def handle_message(text: str, channel: str) -> dict:
                 system_text += "\n\nVOICE MODE: Aadi is speaking to you and will hear this reply read aloud by TTS. Keep it short and conversational, plain spoken sentences only — no markdown, no code blocks, no lists, no emoji; spell out anything that wouldn't make sense spoken aloud."
 
             tools_used: list[str] = []
-            text_out, new_history, pending = await _run_loop(history, 0, use_tools, time.monotonic(), system_text, tools_used)
+            try:
+                text_out, new_history, pending = await _run_loop(history, 0, use_tools, time.monotonic(), system_text, tools_used)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # A Gemini call can fail outright even after bridge's own retries
+                # (e.g. a 503 chain). Without this, the exception would blow through
+                # to FastAPI as a 500 and the whole turn — including any tools that
+                # already ran — would vanish instead of being persisted.
+                text_out = "The AI service hiccuped mid-task (" + str(exc)[:120] + "). Whatever tools already ran did run — ask me again and I'll pick it up."
+                new_history, pending = history, None
             text_out = clean_text(text_out)
 
             if pending is None:
