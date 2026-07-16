@@ -340,8 +340,13 @@ def destructive_description(tool_name: str, args: dict) -> str | None:
         return f"run system power action: {a.get('control')}"
     if tool_name == "run_shell":
         cmd = str(a.get("command", "")).lower()
-        if re.search(r"\b(del|erase|rmdir|rd|remove-item|rm|format|diskpart)\b", cmd):
-            return f"run a shell command that deletes/formats: {a.get('command')}"
+        if re.search(
+            r"\b(del|erase|rmdir|rd|remove-item|rm|format|diskpart|taskkill|shutdown|"
+            r"reg\s+(add|delete)|move-item|clear-content|set-content|remove-itemproperty|"
+            r"cipher\s+/w|git\s+reset\s+--hard|git\s+clean|rmdir\s+/s)\b",
+            cmd,
+        ):
+            return f"run a shell command that deletes/formats/kills: {a.get('command')}"
     return None
 
 
