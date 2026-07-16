@@ -16,6 +16,8 @@
   /* Long, flat-tailed decel for the island morph — no overshoot, since a
      bounce on a growing box reads as a wobble rather than as spring. */
   --e-island: cubic-bezier(.32,.72,0,1);
+  /* Liquid-glass bounce for icon/button hovers — deliberate slight overshoot. */
+  --e-liquid: cubic-bezier(.175,.885,.32,2.2);
 }
 
 .ui-layer[data-theme="light"] {
@@ -142,23 +144,24 @@ html, body, #root {
   animation: appFadeIn 0.7s ease backwards;
 }
 
-/* Soft blur where scrolled messages get cut off at the top edge — confined to
-   the padding gap above the first message so live text (e.g. the "agent
-   operational" greeting) never sits under it. It ends at 14px: the island's
-   top edge, so the cutoff reads as one line straight across the screen. */
+/* Subtle blur band covering the island's whole strip (top edge through just
+   below its bottom, ~66px) — scrolled messages soften and fade out as they
+   pass under the island instead of colliding with its content. #messages'
+   top padding keeps live text below this band, so it only ever touches
+   scrolled-away content. */
 #chat-column::before {
   content: '';
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  height: 14px;
+  height: 84px;
   z-index: 2;
   pointer-events: none;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.5) 55%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, rgba(0,0,0,0.5) 55%, transparent 100%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  mask-image: linear-gradient(to bottom, black 0%, black 50%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 50%, transparent 100%);
 }
 
 /* The per-message labels sit directly on the video with no background pill — a
@@ -191,7 +194,9 @@ html, body, #root {
   -webkit-backdrop-filter: blur(44px) saturate(180%);
   border: 1px solid rgba(255,255,255,.14);
   border-radius: 999px;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 14px 44px rgba(0,0,0,.4);
+  /* Liquid-glass specular rim: bright top-left inset + soft bottom-right inset
+     read as light refracting through the edge of the glass. */
+  box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.24), inset -1px -1px 1px 1px rgba(255,255,255,.16), 0 14px 44px rgba(0,0,0,.4);
   transition:
     grid-template-rows .46s var(--e-island),
     border-radius .46s var(--e-island),
@@ -202,6 +207,23 @@ html, body, #root {
   grid-template-rows: auto 1fr;
   border-radius: 26px;
 }
+
+/* Liquid-glass refraction layer: an extra light backdrop blur pushed through
+   the SVG displacement filter defined in App.jsx — the wobbly refractive rim
+   from the liquid-glass reference. Absolutely positioned so it never becomes
+   a grid row; bar/panel sit above it. */
+.island::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  filter: url(#glass-distortion);
+}
+.island-bar, .island-panel { position: relative; z-index: 1; }
 
 .island-bar {
   display: flex;
@@ -237,7 +259,7 @@ html, body, #root {
   border-radius: 10px;
   color: var(--t2);
   cursor: pointer;
-  transition: color .22s var(--e1), background .22s var(--e1), border-color .22s var(--e1), transform .15s var(--e2);
+  transition: color .22s var(--e1), background .22s var(--e1), border-color .22s var(--e1), transform .4s var(--e-liquid);
 }
 .task-btn:hover { color: var(--t1); background: rgba(255,255,255,.12); transform: translateY(-1px); }
 .task-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--a-soft); }
@@ -301,10 +323,10 @@ html, body, #root {
   border-radius: 14px;
   color: var(--t2);
   cursor: pointer;
-  transition: color .22s var(--e1), background .22s var(--e1), transform .15s var(--e2), box-shadow .22s var(--e1);
+  transition: color .22s var(--e1), background .22s var(--e1), transform .5s var(--e-liquid), box-shadow .22s var(--e1);
 }
 .dock-btn svg { width: 19px; height: 19px; }
-.dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); transform: scale(1.08); }
+.dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); transform: scale(1.12); }
 .dock-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--a-soft); }
 .dock-btn.active {
   color: var(--a-light);
@@ -313,13 +335,13 @@ html, body, #root {
 }
 
 .ui-layer[data-theme="light"] .island,
-.ui-layer[data-adaptive="bright"] .island { background: rgba(255,255,255,.8); border-color: rgba(255,255,255,.85); box-shadow: inset 0 1px 0 rgba(255,255,255,.8), 0 14px 36px rgba(0,0,0,.14); }
+.ui-layer[data-adaptive="bright"] .island { background: rgba(255,255,255,.8); border-color: rgba(255,255,255,.85); box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.9), inset -1px -1px 1px 1px rgba(255,255,255,.6), 0 14px 36px rgba(0,0,0,.14); }
 .ui-layer[data-theme="light"] .dock-btn:hover,
 .ui-layer[data-adaptive="bright"] .dock-btn:hover { color: #1f2937; background: rgba(255,255,255,.45); }
 /* Actual video brightness wins over the manual theme, same as #input-bar: a dark
    wallpaper forces --t1/--t2/--t3 light, so the island must stay dark glass or
    that light text lands on a white surface and disappears. */
-.ui-layer[data-adaptive="dim"] .island { background: rgba(20,22,28,.8); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 14px 44px rgba(0,0,0,.4); }
+.ui-layer[data-adaptive="dim"] .island { background: rgba(20,22,28,.8); border-color: rgba(255,255,255,.16); box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.24), inset -1px -1px 1px 1px rgba(255,255,255,.16), 0 14px 44px rgba(0,0,0,.4); }
 .ui-layer[data-adaptive="dim"] .dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); }
 
 /* Active-state text follows the island's own surface, not the theme: --a-light
@@ -375,6 +397,9 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* Fixed floor so the island's bottom edge doesn't jump on every keystroke
+     as the hit count changes — the box holds still, results fill it. */
+  min-height: 180px;
   max-height: 320px;
   overflow-y: auto;
   scrollbar-width: none;
@@ -426,17 +451,18 @@ html, body, #root {
   gap: 10px;
   overflow-y: auto;
   overflow-x: hidden;
-  /* 12px top clears the mask below — without it the first message's label sits
-     inside the fade and renders half-visible. */
-  padding: 12px 20px 10px;
+  /* 64px top clears the island band (island bottom is at 66px from the window
+     top; this container starts at 14px) — live text never sits under the
+     island or inside the blur/fade zone below. */
+  padding: 64px 20px 10px;
   scroll-behavior: smooth;
   user-select: text;
   min-height: 0;
-  /* Fade content out toward the top edge — no hard clip line where a
-     scrolled bubble meets the container boundary. Kept tight so it
-     only softens the seam, never dims live message text. */
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.5) 4px, black 12px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.5) 4px, black 12px);
+  /* Fade content out through the island band — scrolled bubbles dissolve as
+     they pass under the island instead of hitting a hard clip line. Full
+     opacity from 64px down, so live message text is never dimmed. */
+  mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.35) 32px, black 64px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.35) 32px, black 64px);
 }
 
 #messages { -ms-overflow-style: none; scrollbar-width: none; }
