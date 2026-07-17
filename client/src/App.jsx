@@ -976,6 +976,29 @@ function App() {
   const adaptive = theme === 'auto' ? (bgBright ? 'bright' : 'dim') : (theme === 'light' ? 'bright' : 'dim')
   const visibleSuggestions = Array.from({ length: 4 }, (_, i) => suggPool[(suggStart + i) % suggPool.length])
 
+  // The wallpaper must NEVER stop. `loop` + onEnded cover the normal path,
+  // but a video can also stop without 'ended' ever firing: an OS
+  // sleep/resume or GPU reset wedges the decoder (playing but frozen), power
+  // throttling pauses it, or a media error kills it outright. This watchdog
+  // checks every 3s and revives whichever way it died.
+  useEffect(() => {
+    let lastTime = -1
+    const id = setInterval(() => {
+      const v = videoRef.current
+      if (!v) return
+      if (v.error) { v.load(); v.play().catch(() => {}); lastTime = -1; return }
+      if (v.paused || v.ended) {
+        v.play().catch(() => {})
+      } else if (v.currentTime === lastTime) {
+        // "Playing" but the clock hasn't moved since last tick: wedged decoder.
+        v.currentTime = 0
+        v.play().catch(() => {})
+      }
+      lastTime = v.currentTime
+    }, 3000)
+    return () => clearInterval(id)
+  }, [wallpaper])
+
   const autoResize = (e) => {
     e.target.style.height = 'auto'
     e.target.style.height = Math.min(e.target.scrollHeight, 96) + 'px'
@@ -1005,6 +1028,10 @@ function App() {
           // 'ended' never fires at all for a video actually honoring loop,
           // so this only ever kicks in when native loop silently failed.
           onEnded={(e) => { const v = e.currentTarget; v.currentTime = 0; v.play().catch(() => {}) }}
+          // Nothing in the app ever pauses the wallpaper on purpose, so any
+          // pause (power throttling, occlusion, sleep) is unwanted — resume
+          // instantly instead of waiting for the 3s watchdog tick.
+          onPause={(e) => { e.currentTarget.play().catch(() => {}) }}
         />
       </div>
 
