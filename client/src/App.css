@@ -233,6 +233,11 @@ html, body, #root {
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  /* Fill the bar's full 52px, not just the tabs' 34px: with overflow:hidden
+     an exactly-content-tall box slices off the top border of a tab the
+     moment its hover translateY(-1px) lifts it. Stretching leaves 9px of
+     headroom so the lift stays inside the clip box. */
+  align-self: stretch;
 }
 .tasks-empty { font-family: 'DM Sans', sans-serif; font-size: 11.5px; color: var(--t3); white-space: nowrap; padding-left: 2px; }
 
