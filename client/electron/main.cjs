@@ -55,6 +55,41 @@ function getDesktopBounds() {
   return { x, y, width: right - x, height: bottom - y }
 }
 
+// How far the window's ACTUAL bounds extend past the workArea on each side —
+// that overlap is the strip the real taskbar draws over, and the interactive
+// UI must pad clear of it. Measured from live window bounds, not from which
+// mode we *think* we're in: if a resize to full-desktop didn't take (the
+// injection-retry path once left the window at workArea size while insets
+// still claimed 48px, double-counting the taskbar), this stays correct.
+// ponytail: primary display only — extended taskbars on secondary monitors
+// aren't accounted for, revisit if that setup comes up.
+function getTaskbarInsets() {
+  if (!mainWindow || mainWindow.isDestroyed()) return { top: 0, left: 0, right: 0, bottom: 0 }
+  const w = screen.getPrimaryDisplay().workArea
+  const b = mainWindow.getBounds()
+  return {
+    top: Math.max(0, w.y - b.y),
+    left: Math.max(0, w.x - b.x),
+    right: Math.max(0, (b.x + b.width) - (w.x + w.width)),
+    bottom: Math.max(0, (b.y + b.height) - (w.y + w.height)),
+  }
+}
+
+function sendTaskbarInsets() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('taskbar-insets', getTaskbarInsets())
+  }
+}
+
+// resizable:false also blocks programmatic resizes on Windows — every bounds
+// change must go through this or it silently no-ops at the old size.
+function setWindowBounds(bounds) {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.setResizable(true)
+  mainWindow.setBounds(bounds)
+  mainWindow.setResizable(false)
+}
+
 function getHwnd() {
   if (!mainWindow) return '0'
   const buf = mainWindow.getNativeWindowHandle()
@@ -242,18 +277,28 @@ async function createWallpaperWindow() {
   })
 
   wallpaperModeActive = await enableWallpaperMode()
+  if (wallpaperModeActive) {
+    // Windows clamps a window to the workArea at creation, so the constructor's
+    // full-desktop bounds never actually took — re-apply them post-injection.
+    setWindowBounds(getDesktopBounds())
+  }
   if (!wallpaperModeActive) {
-    mainWindow.setBounds(screen.getPrimaryDisplay().workArea)
+    setWindowBounds(screen.getPrimaryDisplay().workArea)
     // Keep trying in the background; expand back to full desktop once injected
     enableWallpaperMode(Infinity, 5000).then(ok => {
       if (ok && mainWindow) {
         wallpaperModeActive = true
-        mainWindow.setBounds(getDesktopBounds())
+        setWindowBounds(getDesktopBounds())
+        sendTaskbarInsets()
       }
     })
   }
+  mainWindow.webContents.on('did-finish-load', sendTaskbarInsets)
   mainWindow.show()
+  sendTaskbarInsets()
 }
+
+ipcMain.handle('get-taskbar-insets', () => getTaskbarInsets())
 
 // Re-fit to the desktop whenever monitors are connected/disconnected —
 // bounds are otherwise frozen at launch-time display config (e.g. zoomed-looking
@@ -261,7 +306,8 @@ async function createWallpaperWindow() {
 // Registered once (in whenReady) so window respawns don't stack duplicates.
 const refitBounds = () => {
   if (!mainWindow) return
-  mainWindow.setBounds(wallpaperModeActive ? getDesktopBounds() : screen.getPrimaryDisplay().workArea)
+  setWindowBounds(wallpaperModeActive ? getDesktopBounds() : screen.getPrimaryDisplay().workArea)
+  sendTaskbarInsets()
 }
 
 // Revert: restore original Windows wallpaper and quit. This (Ctrl+Shift+W in

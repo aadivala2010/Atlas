@@ -30,6 +30,7 @@ const WINDOW_FOCUS_URL = `${BRIDGE_BASE}/api/windows/focus`
 const WINDOW_CLOSE_URL = `${BRIDGE_BASE}/api/windows/close`
 const SEARCH_URL = `${BRIDGE_BASE}/api/search`
 const SEARCH_OPEN_URL = `${BRIDGE_BASE}/api/search/open`
+const NOTIFS_URL = `${BRIDGE_BASE}/api/notifications`
 
 // Inline Lucide-style icons (single stroke, currentColor) — sized via CSS. No
 // emoji as icons, one consistent icon family, per the design guidelines.
@@ -56,6 +57,9 @@ const ICONS = {
   search: <Svg><circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></Svg>,
   app: <Svg><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></Svg>,
   file: <Svg><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /></Svg>,
+  globe: <Svg><circle cx="12" cy="12" r="10" /><line x1="2" y1="12" x2="22" y2="12" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /></Svg>,
+  bell: <Svg><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></Svg>,
+  sparkle: <Svg><path d="M12 3l1.9 5.7L19.6 10l-5.7 1.9L12 17.6l-1.9-5.7L4.4 10l5.7-1.9z" /></Svg>,
   sliders: <Svg><line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" /><line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" /><line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" /><line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" /></Svg>,
   close: <Svg><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></Svg>,
 }
@@ -210,6 +214,12 @@ function App() {
   const [searchQ, setSearchQ] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [searchSel, setSearchSel] = useState(0)
+  const [notifs, setNotifs] = useState([])                     // notification center feed
+  const [notifUnread, setNotifUnread] = useState(0)
+  // Window spans the full monitor (video reaches the true edge), but the real
+  // taskbar draws on top of whatever strip it occupies — pad the interactive
+  // layer clear of it so controls near an edge never end up under it.
+  const [taskbarInsets, setTaskbarInsets] = useState({ top: 0, left: 0, right: 0, bottom: 0 })
   const searchInputRef = useRef(null)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
@@ -352,6 +362,60 @@ function App() {
   // Focus the search box once the island has opened onto it.
   useEffect(() => {
     if (islandPanel === 'search') searchInputRef.current?.focus()
+  }, [islandPanel])
+
+  // Seed from main's current insets, then stay live across display/taskbar changes.
+  useEffect(() => {
+    if (!window.electronAPI) return
+    window.electronAPI.getTaskbarInsets().then(setTaskbarInsets)
+    return window.electronAPI.onTaskbarInsets(setTaskbarInsets)
+  }, [])
+
+  // Notification center: poll the feed, and mark everything read when (and
+  // only when) the bell panel is actually opened.
+  useEffect(() => {
+    let stopped = false
+    const load = async () => {
+      try {
+        const res = await fetch(NOTIFS_URL)
+        if (!res.ok) return
+        const data = await res.json()
+        if (!stopped) { setNotifs(data.notifications || []); setNotifUnread(data.unread || 0) }
+      } catch { /* bridge down — next poll */ }
+    }
+    load()
+    const id = setInterval(load, 30000)
+    return () => { stopped = true; clearInterval(id) }
+  }, [])
+  useEffect(() => {
+    if (islandPanel !== 'notify' || notifUnread === 0) return
+    fetch(`${NOTIFS_URL}/read`, { method: 'POST' }).catch(() => {})
+    setNotifUnread(0)
+  }, [islandPanel, notifUnread])
+
+  const clearNotifs = () => {
+    setNotifs([]); setNotifUnread(0)
+    fetch(`${NOTIFS_URL}/clear`, { method: 'POST' }).catch(() => {})
+  }
+
+  // "2m ago" — coarse on purpose; the 30s poll re-renders often enough.
+  const relTime = (ts) => {
+    const s = Math.max(0, Date.now() / 1000 - ts)
+    if (s < 60) return 'now'
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+    return `${Math.floor(s / 86400)}d ago`
+  }
+
+
+  // Click anywhere outside the island collapses it — without this an open
+  // panel has no dismissal except re-clicking the exact dock button that
+  // opened it.
+  useEffect(() => {
+    if (!islandPanel) return
+    const onDown = (e) => { if (!e.target.closest('.island')) setIslandPanel(null) }
+    window.addEventListener('pointerdown', onDown)
+    return () => window.removeEventListener('pointerdown', onDown)
   }, [islandPanel])
 
   // Drop the outgoing wallpaper only once the incoming one has fully faded over
@@ -933,7 +997,7 @@ function App() {
       await fetch(SEARCH_OPEN_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: hit.path }),
+        body: JSON.stringify({ path: hit.path, launchKind: hit.launchKind || 'file' }),
       })
     } catch { /* ignore */ }
   }
@@ -941,9 +1005,22 @@ function App() {
   const onSearchKey = (e) => {
     // Escape/Enter must not reach the window-level handlers (double-Esc cancel).
     if (e.key === 'Escape') { e.stopPropagation(); setIslandPanel(null); setSearchQ(''); return }
-    if (e.key === 'ArrowDown') { e.preventDefault(); setSearchSel(s => Math.min(s + 1, searchResults.length - 1)); return }
+    if (e.key === 'ArrowDown') { e.preventDefault(); setSearchSel(s => Math.min(s + 1, Math.max(searchResults.length - 1, 0))); return }
     if (e.key === 'ArrowUp') { e.preventDefault(); setSearchSel(s => Math.max(s - 1, 0)); return }
-    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openSearchHit(searchResults[searchSel]) }
+    if (e.key === 'Enter') {
+      e.preventDefault(); e.stopPropagation()
+      const hit = searchResults[searchSel]
+      if (hit) { openSearchHit(hit); return }
+      // No local match — Enter falls through to the web-search row's action.
+      // window.open is routed to the real browser by main.cjs's window-open
+      // handler; in the dev browser it's just a new tab.
+      const q = searchQ.trim()
+      if (q.length >= 2) {
+        window.open(`https://www.google.com/search?q=${encodeURIComponent(q)}`)
+        setIslandPanel(null)
+        setSearchQ('')
+      }
+    }
   }
 
   // Switching directly between two open panels (controls -> search or vice
@@ -969,6 +1046,17 @@ function App() {
   const lastPanelRef = useRef('controls')
   if (islandPanel) lastPanelRef.current = islandPanel
   const shownPanel = islandPanel ?? lastPanelRef.current
+
+  // Section headers for the search panel — kept in whatever order the kinds
+  // first appear in (backend already ranks apps/folders/files), so this is
+  // just inserting labels at the boundaries, not re-sorting anything.
+  const SEARCH_SECTION_LABEL = { app: 'Apps', folder: 'Folders', file: 'Documents' }
+  const searchSections = []
+  for (const r of searchResults) {
+    const last = searchSections[searchSections.length - 1]
+    if (!last || last.kind !== r.kind) searchSections.push({ kind: r.kind, items: [r] })
+    else last.items.push(r)
+  }
 
   const showSuggestions = messages.length <= 1 && !isProcessing
   // The whole UI's contrast keys off data-adaptive; theme decides what feeds it.
@@ -1035,7 +1123,18 @@ function App() {
         />
       </div>
 
-      <div className="ui-layer" data-theme={theme} data-adaptive={adaptive} data-wallpaper={wallpaper}>
+      <div
+        className="ui-layer"
+        data-theme={theme}
+        data-adaptive={adaptive}
+        data-wallpaper={wallpaper}
+        style={{
+          paddingTop: taskbarInsets.top,
+          paddingRight: taskbarInsets.right,
+          paddingBottom: taskbarInsets.bottom,
+          paddingLeft: taskbarInsets.left,
+        }}
+      >
         {/* Dynamic-island: one element that morphs between the collapsed pill and
             the open Control Center. The panel stays mounted at all times — the
             grid row collapses to 0fr — so both directions animate. */}
@@ -1109,10 +1208,50 @@ function App() {
               aria-label="Search"
               aria-expanded={islandPanel === 'search'}
             >{ICONS.search}</button>
+
+            {/* Notifications */}
+            <button
+              className={`dock-btn bell-btn ${islandPanel === 'notify' ? 'active' : ''}`}
+              onClick={() => toggleIsland('notify')}
+              title="Notifications"
+              aria-label={notifUnread > 0 ? `Notifications, ${notifUnread} unread` : 'Notifications'}
+              aria-expanded={islandPanel === 'notify'}
+            >
+              {ICONS.bell}
+              {notifUnread > 0 && <span className="bell-badge">{notifUnread > 9 ? '9+' : notifUnread}</span>}
+            </button>
           </div>
 
           <div className="island-panel">
-            {shownPanel === 'search' ? (
+            {shownPanel === 'notify' ? (
+              <div className="cc-inner notify-inner">
+                <div className="notify-head">
+                  <span className="cc-label">Notifications</span>
+                  {notifs.length > 0 && (
+                    <button className="notify-clear" onClick={clearNotifs}>Clear all</button>
+                  )}
+                </div>
+                <div className="notify-list">
+                  {notifs.length === 0 && <div className="search-empty">Nothing yet — job results, reminders, and new emails land here.</div>}
+                  {notifs.map(n => (
+                    <div className="notify-row" key={n.id}>
+                      <span className="hit-icon">
+                        {n.source === 'email' ? ICONS.mail
+                          : n.source === 'job' ? ICONS.rocket
+                          : n.source === 'reminder' ? ICONS.flag
+                          : n.source === 'claude' ? ICONS.sparkle
+                          : ICONS.cloud}
+                      </span>
+                      <span className="hit-text">
+                        <span className="hit-name">{n.title}</span>
+                        {n.body && <span className="notify-body">{n.body}</span>}
+                      </span>
+                      <span className="notify-time">{relTime(n.ts)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : shownPanel === 'search' ? (
               <div className="cc-inner search-inner">
                 <input
                   ref={searchInputRef}
@@ -1123,25 +1262,59 @@ function App() {
                   onKeyDown={onSearchKey}
                   aria-label="Search query"
                 />
-                <div className="search-results">
+                {/* idle (collapsed to zero height) until a query is actually
+                    searchable — 1 char never fetches, so it must not reserve
+                    the 180px results floor either. */}
+                <div className={`search-results${searchQ.trim().length >= 2 ? '' : ' idle'}`}>
                   {searchQ.trim().length >= 2 && searchResults.length === 0 && (
                     <div className="search-empty">No matches</div>
                   )}
-                  {searchResults.map((r, i) => (
-                    <button
-                      key={r.path}
-                      className={`search-hit${i === searchSel ? ' sel' : ''}`}
-                      onMouseEnter={() => setSearchSel(i)}
-                      onClick={() => openSearchHit(r)}
-                      title={r.path}
+                  {(() => {
+                    let i = -1
+                    return searchSections.map(section => (
+                      <div className="search-section" key={section.kind}>
+                        <div className="search-section-label">
+                          {SEARCH_SECTION_LABEL[section.kind] || section.kind}
+                        </div>
+                        {section.items.map(r => {
+                          i += 1
+                          const idx = i
+                          return (
+                            <button
+                              key={r.path}
+                              className={`search-hit${idx === searchSel ? ' sel' : ''}`}
+                              onMouseEnter={() => setSearchSel(idx)}
+                              onClick={() => openSearchHit(r)}
+                              title={r.kind === 'app' ? r.name : r.path}
+                            >
+                              <span className="hit-icon">
+                                {r.kind === 'app'
+                                  ? (r.icon ? <img src={r.icon} alt="" width="18" height="18" /> : ICONS.app)
+                                  : r.kind === 'folder' ? ICONS.folder : ICONS.file}
+                              </span>
+                              <span className="hit-text">
+                                <span className="hit-name">{r.name}</span>
+                                {r.kind !== 'app' && <span className="hit-path">{r.path}</span>}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ))
+                  })()}
+                  {searchQ.trim().length >= 2 && (
+                    <a
+                      className="search-hit search-web"
+                      href={`https://www.google.com/search?q=${encodeURIComponent(searchQ.trim())}`}
+                      target="_blank" rel="noreferrer"
+                      title="Search the web"
                     >
-                      <span className="hit-icon">{r.kind === 'app' ? ICONS.app : r.kind === 'folder' ? ICONS.folder : ICONS.file}</span>
+                      <span className="hit-icon">{ICONS.globe}</span>
                       <span className="hit-text">
-                        <span className="hit-name">{r.name}</span>
-                        <span className="hit-path">{r.path}</span>
+                        <span className="hit-name">Search the web for "{searchQ.trim()}"</span>
                       </span>
-                    </button>
-                  ))}
+                    </a>
+                  )}
                 </div>
               </div>
             ) : (

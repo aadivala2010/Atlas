@@ -3,7 +3,7 @@ ATLAS Bridge v2.0 - Final Version
 Full PC Control, Better File/Folder Finding
 """
 
-import os, subprocess, smtplib, imaplib, email, shutil, re, base64, json, time, webbrowser, ctypes, ctypes.wintypes
+import os, subprocess, smtplib, imaplib, email, shutil, re, base64, json, time, webbrowser, ctypes, ctypes.wintypes, io
 import asyncio, threading, zipfile, uuid, hashlib
 import importlib.util
 from datetime import datetime, timedelta
@@ -29,7 +29,10 @@ def _restore_wallpaper(path):
     _user32.SystemParametersInfoW(0x0014, 0, path, 0x03)  # SPI_SETDESKWALLPAPER, SPIF_UPDATEINIFILE|SPIF_SENDCHANGE
 
 def _find_workerw():
-    """Return the HWND of the WorkerW that sits below desktop icons."""
+    """Return the HWND of the WorkerW that sits below desktop icons.
+    (Pre-24H2 layout only — the 24H2 Progman-child layout is handled directly
+    in set_wallpaper_mode, where Atlas must sit ABOVE SHELLDLL_DefView or the
+    icons layer eats all input.)"""
     result = ctypes.wintypes.HWND(0)
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
@@ -44,6 +47,22 @@ def _find_workerw():
 
     _user32.EnumWindows(_enum, 0)
     return result.value
+
+# 24H2 bottom-pin mode: clicking Atlas activates it, and activation raises a
+# top-level window — this thread pushes it back to the bottom band so it keeps
+# behaving like a wallpaper. NOACTIVATE, so focus (typing) is never disturbed.
+_wallpaper_bottom_hwnd = 0
+
+def _bottom_enforcer():
+    import time as _t
+    while True:
+        hwnd = _wallpaper_bottom_hwnd
+        if hwnd and _user32.IsWindow(hwnd):
+            _user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x0013)  # HWND_BOTTOM, NOMOVE|NOSIZE|NOACTIVATE
+        _t.sleep(0.7)
+
+import threading as _threading
+_threading.Thread(target=_bottom_enforcer, daemon=True).start()
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -137,6 +156,25 @@ load_dotenv()
 EMAIL_ADDRESS   = os.getenv("EMAIL_ADDRESS") or os.getenv("ATLAS_EMAIL", "")
 EMAIL_PASSWORD  = os.getenv("EMAIL_PASSWORD") or os.getenv("ATLAS_PASSWORD", "")
 HOME_BASE       = os.getenv("HOME_BASE", str(Path(__file__).resolve().parent))
+
+# ── Notification center store ─────────────────────────────────────────────────
+# One in-memory feed the island's bell panel reads. Everything noteworthy
+# funnels through _notify(): finished background jobs, fired reminders,
+# proactive check-ins / background-task results, new emails, and external
+# pushes (POST /api/notify — Claude Code hooks use this). In-memory only:
+# history resets with the bridge, same policy as the proactive queue.
+# Defined this early because the reminder worker thread (started at import
+# time below) calls it.
+_notifications: list = []  # newest first: {id, ts, source, title, body, read}
+_notif_lock = threading.Lock()
+
+def _notify(source, title, body=""):
+    with _notif_lock:
+        _notifications.insert(0, {
+            "id": uuid.uuid4().hex[:8], "ts": time.time(), "source": source,
+            "title": str(title)[:140], "body": str(body)[:300], "read": False,
+        })
+        del _notifications[100:]
 USER_ROOT       = os.getenv("USER_ROOT", str(Path.home()))
 
 # ── Logging ─────────────────────────────────────────────────────────────────
@@ -244,7 +282,7 @@ def _bing_fallback(query: str) -> list[str]:
 # shortcuts + the modern Get-StartApps list) — walk it once instead of hand
 # -maintaining an alias map that inevitably goes stale (the old hardcoded
 # Claude Windows-Store path is a version-pinned example of exactly that).
-_app_index: dict = {}   # lowercase display name -> {"kind": "lnk"|"appid", "target": str}
+_app_index: dict = {}   # lowercase display name -> {"kind": "lnk"|"appid", "target": str, "name": str}
 APP_INDEX_PATH = os.path.join(HOME_BASE, "atlas_app_index.json")
 
 def _build_app_index():
@@ -260,7 +298,8 @@ def _build_app_index():
         for dirpath, _dirs, files in os.walk(sm):
             for f in files:
                 if f.lower().endswith(".lnk"):
-                    idx.setdefault(os.path.splitext(f)[0].lower(), {"kind": "lnk", "target": os.path.join(dirpath, f)})
+                    disp = os.path.splitext(f)[0]
+                    idx.setdefault(disp.lower(), {"kind": "lnk", "target": os.path.join(dirpath, f), "name": disp})
     try:
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command", "Get-StartApps | ForEach-Object { $_.Name + '|' + $_.AppID }"],
@@ -268,7 +307,7 @@ def _build_app_index():
         for line in (out.stdout or "").splitlines():
             name, _, appid = line.partition("|")
             if name and appid:
-                idx.setdefault(name.strip().lower(), {"kind": "appid", "target": appid.strip()})
+                idx.setdefault(name.strip().lower(), {"kind": "appid", "target": appid.strip(), "name": name.strip()})
     except Exception as e:
         print(f"[app_index] Get-StartApps failed: {e}")
     _app_index = idx
@@ -294,6 +333,101 @@ def _launch_from_index(entry):
         os.startfile(entry["target"])
     else:
         subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + entry["target"]])
+
+# Real per-app icons for the search panel (ExtractIconEx resolves a .lnk's
+# icon the same way Explorer does — no need to resolve the shortcut target
+# first). Cached in-process since GDI extraction isn't free and the same
+# handful of apps get re-queried on every keystroke of a search.
+_icon_cache: dict = {}
+
+def _extract_icon_b64(path, size=32):
+    if path in _icon_cache:
+        return _icon_cache[path]
+    result = None
+    try:
+        import win32gui, win32ui
+        from win32com.shell import shell, shellcon
+        from PIL import Image
+        # SHGetFileInfo (not ExtractIconEx) is what actually resolves a .lnk's
+        # icon — ExtractIconEx only reads icon resources embedded in the file
+        # itself, and a shortcut file has none; the icon is a reference shell32
+        # has to follow.
+        _, info = shell.SHGetFileInfo(path, 0, shellcon.SHGFI_ICON | shellcon.SHGFI_LARGEICON)
+        hicon = info[0]
+        if hicon:
+            try:
+                hdc = win32ui.CreateDCFromHandle(win32gui.GetDC(0))
+                hbmp = win32ui.CreateBitmap()
+                hbmp.CreateCompatibleBitmap(hdc, size, size)
+                hdc_mem = hdc.CreateCompatibleDC()
+                hdc_mem.SelectObject(hbmp)
+                hdc_mem.DrawIcon((0, 0), hicon)
+                info = hbmp.GetInfo()
+                bits = hbmp.GetBitmapBits(True)
+                img = Image.frombuffer("RGBA", (info["bmWidth"], info["bmHeight"]), bits, "raw", "BGRA", 0, 1)
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                result = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+            finally:
+                win32gui.DestroyIcon(hicon)
+    except Exception:
+        result = None
+    _icon_cache[path] = result
+    return result
+
+def _extract_appid_icon_b64(appid, size=32):
+    """Store/UWP apps have no .lnk to pull an icon from — their icon lives in
+    the AppX package and is only reachable through the shell item for
+    'shell:AppsFolder\\{appid}'. pywin32 doesn't wrap IShellItemImageFactory,
+    so this is the raw COM call (vtable slot 3 = GetImage)."""
+    key = "appid:" + appid
+    if key in _icon_cache:
+        return _icon_cache[key]
+    result = None
+    try:
+        import uuid as _uuid
+        import pythoncom, win32gui, win32ui
+        from PIL import Image
+        # Runs on asyncio worker threads — COM must be initialized per-thread
+        # or SHCreateItemFromParsingName fails silently.
+        pythoncom.CoInitialize()
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [("d1", ctypes.c_uint32), ("d2", ctypes.c_uint16),
+                        ("d3", ctypes.c_uint16), ("d4", ctypes.c_ubyte * 8)]
+
+        u = _uuid.UUID("bcc18b79-ba16-442f-80c4-8a59c30c463b")  # IID_IShellItemImageFactory
+        iid = _GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+        class _SIZE(ctypes.Structure):
+            _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+        ptr = ctypes.c_void_p()
+        hr = ctypes.windll.shell32.SHCreateItemFromParsingName(
+            ctypes.c_wchar_p("shell:AppsFolder\\" + appid), None, ctypes.byref(iid), ctypes.byref(ptr))
+        if hr == 0 and ptr:
+            vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+            get_image = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, _SIZE, ctypes.c_int,
+                ctypes.POINTER(ctypes.wintypes.HBITMAP))(vtbl[3])
+            release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+            hbmp = ctypes.wintypes.HBITMAP()
+            try:
+                if get_image(ptr, _SIZE(size, size), 0, ctypes.byref(hbmp)) == 0 and hbmp.value:
+                    bmp = win32ui.CreateBitmapFromHandle(hbmp.value)
+                    binfo = bmp.GetInfo()
+                    bits = bmp.GetBitmapBits(True)
+                    img = Image.frombuffer("RGBA", (binfo["bmWidth"], binfo["bmHeight"]), bits, "raw", "BGRA", 0, 1)
+                    buf = io.BytesIO()
+                    img.save(buf, format="PNG")
+                    result = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+                    win32gui.DeleteObject(hbmp.value)
+            finally:
+                release(ptr)
+    except Exception:
+        result = None
+    _icon_cache[key] = result
+    return result
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI()
@@ -610,8 +744,10 @@ def _reminder_worker():
             if action:
                 print(f"[routine] firing: {action}")
                 asyncio.run_coroutine_threadsafe(agent.run_background_goal(action, r["id"], "routine"), _main_loop)
+                _notify("reminder", "Routine started", action)
             else:
                 print(f"[reminder] {r['message']}")
+                _notify("reminder", r.get("message") or "Reminder")
             if r.get("message") and HAS_TOAST:
                 try:
                     ToastNotifier().show_toast("Atlas Reminder", r["message"], duration=15, threaded=True)
@@ -885,6 +1021,75 @@ _proactive_queue: list[str] = []
 _last_desktop_poll = 0.0
 DESKTOP_PRESENCE_WINDOW = 45  # seconds since last poll to still count as "open"
 
+# ── Notification center endpoints (store + _notify live up near the top,
+# before the reminder worker thread that calls them at import time) ───────────
+class NotifyMsg(BaseModel):
+    title: str
+    body: str = ""
+    source: str = "external"
+
+@app.get("/api/notifications")
+async def api_notifications():
+    with _notif_lock:
+        return {"notifications": list(_notifications),
+                "unread": sum(1 for n in _notifications if not n["read"])}
+
+@app.post("/api/notifications/read")
+async def api_notifications_read():
+    with _notif_lock:
+        for n in _notifications:
+            n["read"] = True
+    return {"status": "success"}
+
+@app.post("/api/notifications/clear")
+async def api_notifications_clear():
+    with _notif_lock:
+        _notifications.clear()
+    return {"status": "success"}
+
+@app.post("/api/notify")
+async def api_notify(msg: NotifyMsg):
+    title = (msg.title or "").strip()
+    if title:
+        _notify((msg.source or "external").strip()[:20], title, msg.body)
+    return {"status": "success"}
+
+def _email_watcher():
+    """New-mail notifications. First pass only baselines what's already unseen
+    (no flood of old unread on boot); afterwards each new UNSEEN uid notifies
+    once. BODY.PEEK + readonly select so nothing gets marked as read."""
+    import email.utils, email.header
+    seen = None
+    while True:
+        try:
+            if EMAIL_ADDRESS and EMAIL_PASSWORD:
+                mail = imaplib.IMAP4_SSL("imap.gmail.com")
+                mail.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
+                mail.select("inbox", readonly=True)
+                _, data = mail.uid("search", None, "UNSEEN")
+                uids = set(data[0].split())
+                if seen is None:
+                    seen = uids
+                else:
+                    for uid in sorted(uids - seen, key=int)[-5:]:  # cap per tick
+                        _, md = mail.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+                        raw = md[0][1] if md and md[0] and isinstance(md[0], tuple) else b""
+                        hdr = email.message_from_bytes(raw)
+                        def _dec(s):
+                            try:
+                                return str(email.header.make_header(email.header.decode_header(s or "")))
+                            except Exception:
+                                return s or ""
+                        name, addr = email.utils.parseaddr(_dec(hdr.get("From", "")))
+                        _notify("email", f"Email from {name or addr or 'unknown'}", _dec(hdr.get("Subject", "")) or "(no subject)")
+                    seen = uids
+                mail.logout()
+        except Exception:
+            pass
+        time.sleep(120)
+
+threading.Thread(target=_email_watcher, daemon=True).start()
+
 class ProactiveMsg(BaseModel):
     text: str
 
@@ -909,6 +1114,8 @@ async def proactive_enqueue(msg: ProactiveMsg):
     if text:
         _proactive_queue.append(text)
         del _proactive_queue[:-20]  # cap backlog if the app sits closed a while
+        # Chat bubbles are transient — the bell keeps a findable record.
+        _notify("atlas", text)
     return {"status": "queued", "pending": len(_proactive_queue)}
 
 
@@ -943,7 +1150,7 @@ def _taskbar_windows():
         if ex & win32con.WS_EX_TOOLWINDOW:
             return True
         title = (win32gui.GetWindowText(hwnd) or "").strip()
-        if not title or _is_cloaked(hwnd):
+        if not title or title == "Agent Atlas" or _is_cloaked(hwnd):
             return True
         app = ""
         try:
@@ -1020,8 +1227,48 @@ async def api_windows_close(req: WindowRef):
 # escaping it — the search box has no legitimate use for quotes.
 _SEARCH_SAFE = re.compile(r"[^A-Za-z0-9 ._+\-]")
 
-def _win_search(term, limit=14):
-    """Query the real Windows Search index (same one the Start menu uses).
+def _fuzzy_score(term, text):
+    """Subsequence match: every char of term must appear in text, in order
+    (not necessarily contiguous) — same rough heuristic VS Code/Sublime's
+    fuzzy finders use. This is also how the real Start menu matches "cmd" to
+    "Command Prompt": SYSTEMINDEX (below) doesn't even have that shortcut
+    indexed, so a plain CONTAINS/prefix query on it never finds it either way.
+    Lower score = better; None = no match."""
+    s = text.lower()
+    pos, score = -1, 0
+    for ch in term:
+        pos = s.find(ch, pos + 1)
+        if pos == -1:
+            return None
+        score += pos
+    if s.startswith(term):
+        score -= 100
+    return score
+
+def _app_index_search(term, limit=6):
+    """Apps come from _app_index (a direct walk of the same Start Menu folders
+    + Get-StartApps list the real Start menu reads), not the SYSTEMINDEX query
+    below — that index is missing plenty of built-in tool shortcuts entirely."""
+    scored, seen = [], set()
+    for entry in _app_index.values():
+        name = entry.get("name") or entry["target"]
+        sc = _fuzzy_score(term, name)
+        if sc is None or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        scored.append((sc, {"kind": "app", "name": name, "path": entry["target"], "launchKind": entry["kind"]}))
+    scored.sort(key=lambda r: r[0])
+    out = [r[1] for r in scored[:limit]]
+    for r in out:
+        icon = (_extract_icon_b64(r["path"]) if r["launchKind"] == "lnk"
+                else _extract_appid_icon_b64(r["path"]))
+        if icon:
+            r["icon"] = icon
+    return out
+
+def _win_search(term, limit=16):
+    """Query the real Windows Search index for files/folders — apps are
+    handled separately by _app_index_search above.
     CONTAINS hits the full-text index; LIKE '%x%' would table-scan it."""
     import pythoncom, win32com.client
     pythoncom.CoInitialize()
@@ -1053,29 +1300,33 @@ def _win_search(term, limit=14):
             continue
         low = path.lower()
         itype = (itype or "").lower()
-        is_app = itype == ".lnk"
-        # Apps legitimately live in ProgramData/AppData, so the junk filter is
-        # for files only — applying it to apps would hide the Start menu.
-        if not is_app:
-            if any(s in "\\" + low + "\\" for s in _DEEP_SEARCH_SKIP_SUBSTR):
-                continue
-            if any(f"\\{d}\\" in low for d in _DEEP_SEARCH_SKIP_DIRNAMES):
-                continue
-        disp = name[:-4] if is_app and name.lower().endswith(".lnk") else name
-        key = disp.lower() if is_app else low  # apps dedupe by name (user + machine Start menu both list them)
-        if key in seen:
+        if itype == ".lnk":
+            continue  # apps come from _app_index_search instead
+        if any(s in "\\" + low + "\\" for s in _DEEP_SEARCH_SKIP_SUBSTR):
             continue
-        seen.add(key)
-        kind = "app" if is_app else ("folder" if itype == "directory" else "file")
-        nl = disp.lower()
-        # apps first, then whole-word/prefix hits, then folders — roughly what
-        # the Start menu does, and it keeps `chrome` from surfacing chrome_elf.dll.
-        rank = (0 if is_app else 2 if kind == "folder" else 3,
+        if any(f"\\{d}\\" in low for d in _DEEP_SEARCH_SKIP_DIRNAMES):
+            continue
+        if low in seen:
+            continue
+        seen.add(low)
+        kind = "folder" if itype == "directory" else "file"
+        nl = name.lower()
+        rank = (0 if kind == "folder" else 1,
                 0 if nl == tl else 1 if nl.startswith(tl) else 2,
-                len(disp))
-        results.append((rank, {"kind": kind, "name": disp, "path": path}))
+                len(name))
+        results.append((rank, {"kind": kind, "name": name, "path": path}))
     results.sort(key=lambda r: r[0])
-    return [r[1] for r in results[:limit]]
+    caps = {"folder": 6, "file": 10}
+    counts, out = {}, []
+    for _, r in results:
+        n = counts.get(r["kind"], 0)
+        if n >= caps.get(r["kind"], limit):
+            continue
+        counts[r["kind"]] = n + 1
+        out.append(r)
+        if len(out) >= limit:
+            break
+    return out
 
 @app.get("/api/search")
 async def api_search(q: str = ""):
@@ -1083,19 +1334,26 @@ async def api_search(q: str = ""):
     if len(term) < 2:
         return {"results": []}
     try:
-        return {"results": await asyncio.to_thread(_win_search, term)}
+        tl = term.lower()
+        apps = await asyncio.to_thread(_app_index_search, tl)
+        files = await asyncio.to_thread(_win_search, term)
+        return {"results": apps + files}
     except Exception as e:
         return {"results": [], "error": str(e)}
 
 class OpenRef(BaseModel):
     path: str
+    launchKind: str = "file"
 
 @app.post("/api/search/open")
 async def api_search_open(req: OpenRef):
     path = req.path or ""
-    if not os.path.exists(path):
-        return {"status": "error", "message": "path no longer exists"}
     try:
+        if req.launchKind == "appid":
+            subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + path])
+            return {"status": "success"}
+        if not os.path.exists(path):
+            return {"status": "error", "message": "path no longer exists"}
         await asyncio.to_thread(os.startfile, path)
         return {"status": "success"}
     except Exception as e:
@@ -1116,6 +1374,7 @@ def _finish_job(job_id, status, result_text):
     note = ("Done: " if status == "done" else "FAILED: ") + _jobs[job_id]["desc"] + " — " + result_text[:200]
     _proactive_queue.append(note)
     del _proactive_queue[:-20]
+    _notify("job", ("Done: " if status == "done" else "Failed: ") + _jobs[job_id]["desc"], result_text[:300])
     if HAS_TOAST:
         try:
             ToastNotifier().show_toast("Atlas", note[:250], duration=10, threaded=True)
@@ -2975,15 +3234,34 @@ async def _dispatch_action_inner(req: CommandRequest):
                 return {"status": "error", "message": "No HWND provided"}
 
             if enable:
+                global _wallpaper_bottom_hwnd
                 _saved_wallpaper_path = _get_current_wallpaper()
                 progman = _user32.FindWindowW("Progman", None)
                 _user32.SendMessageTimeoutW(progman, 0x052C, 0, 0, 0, 1000, None)
+                if _user32.FindWindowExW(progman, None, "WorkerW", None):
+                    # Win11 24H2+ layout: 0x052C no longer spawns the classic
+                    # top-level WorkerW (it lives INSIDE Progman now, under
+                    # SHELLDLL_DefView). Every parenting arrangement in there
+                    # loses input — below DefView the icons layer eats clicks,
+                    # and even as Progman's top child input dies seconds after
+                    # injection. So: don't inject at all. Keep Atlas a normal
+                    # top-level window pinned at the BOTTOM of the z-order —
+                    # the OS window bands guarantee that's still above the
+                    # desktop layer but below every app window, which is
+                    # exactly wallpaper behavior, and input just works. The
+                    # _bottom_enforcer thread re-pins it (activation raises
+                    # the window whenever it's clicked).
+                    _user32.SetParent(hwnd, 0)
+                    _user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x0013)  # HWND_BOTTOM, NOMOVE|NOSIZE|NOACTIVATE
+                    _wallpaper_bottom_hwnd = hwnd
+                    return {"status": "success", "message": "Wallpaper mode enabled (bottom-pinned)"}
                 workerw = _find_workerw()
                 if not workerw:
                     return {"status": "error", "message": "Could not find WorkerW — desktop may not be in standard state"}
                 _user32.SetParent(hwnd, workerw)
                 return {"status": "success", "message": "Wallpaper mode enabled"}
             else:
+                _wallpaper_bottom_hwnd = 0
                 _user32.SetParent(hwnd, 0)
                 GWL_STYLE = -16
                 WS_POPUP    = 0x80000000
