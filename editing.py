@@ -92,6 +92,13 @@ def _ffmpeg_location():
         return None
 
 
+# YouTube bot-checks ("Sign in to confirm you're not a bot") this machine's
+# IPv6 address; its IPv4 route is clean. Forcing the source to IPv4 is the
+# whole fix — no cookies needed (and Edge's cookie DB is locked while the
+# browser runs, so the cookies route can't even work here).
+FORCE_IPV4 = {"source_address": "0.0.0.0"}
+
+
 def _download(url: str, dest_dir: str):
     """Download `url` into dest_dir. Returns (info, final_path)."""
     import yt_dlp
@@ -120,6 +127,7 @@ def _download(url: str, dest_dir: str):
         "quiet": True,
         "no_warnings": True,
         "windowsfilenames": True,
+        **FORCE_IPV4,
     }
     if ffloc:
         opts["ffmpeg_location"] = ffloc
@@ -155,6 +163,7 @@ def download_clip(query: str) -> dict:
         probe_opts = {
             "quiet": True, "no_warnings": True, "noplaylist": True,
             "default_search": "ytsearch1", "skip_download": True,
+            **FORCE_IPV4,
         }
         with yt_dlp.YoutubeDL(probe_opts) as ydl:
             info = ydl.extract_info(query, download=False)
