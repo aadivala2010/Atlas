@@ -144,24 +144,23 @@ html, body, #root {
   animation: appFadeIn 0.7s ease backwards;
 }
 
-/* Subtle blur band covering the island's whole strip (top edge through just
-   below its bottom, ~66px) — scrolled messages soften and fade out as they
-   pass under the island instead of colliding with its content. #messages'
-   top padding keeps live text below this band, so it only ever touches
-   scrolled-away content. */
+/* Subtle blur band starting at the island's bottom edge (66px = 14px top
+   offset + 52px bar height) — scrolled messages blur and dissolve in this
+   zone, and #messages' mask has removed them entirely by the time they'd
+   reach the island itself. Nothing is ever visible behind the island. */
 #chat-column::before {
   content: '';
   position: absolute;
-  top: 0;
+  top: 66px;
   left: 0;
   right: 0;
-  height: 84px;
+  height: 44px;
   z-index: 2;
   pointer-events: none;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  mask-image: linear-gradient(to bottom, black 0%, black 50%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 50%, transparent 100%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  mask-image: linear-gradient(to bottom, black 0%, black 30%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 30%, transparent 100%);
 }
 
 /* The per-message labels sit directly on the video with no background pill — a
@@ -189,14 +188,15 @@ html, body, #root {
   display: grid;
   grid-template-rows: auto 0fr;
   overflow: hidden;
-  background: rgba(20,22,28,.8);
+  /* Effectively solid — the 3% the blur leaks through is the frost. Nothing
+     behind the island is ever readable. */
+  background: rgba(20,22,28,.97);
   backdrop-filter: blur(44px) saturate(180%);
   -webkit-backdrop-filter: blur(44px) saturate(180%);
   border: 1px solid rgba(255,255,255,.14);
   border-radius: 999px;
-  /* Liquid-glass specular rim: bright top-left inset + soft bottom-right inset
-     read as light refracting through the edge of the glass. */
-  box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.24), inset -1px -1px 1px 1px rgba(255,255,255,.16), 0 14px 44px rgba(0,0,0,.4);
+  /* Liquid-glass reference: dual specular inset rim + its exact outer shadow. */
+  box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.24), inset -1px -1px 1px 1px rgba(255,255,255,.16), 0 6px 6px rgba(0,0,0,.2), 0 0 20px rgba(0,0,0,.1);
   transition:
     grid-template-rows .46s var(--e-island),
     border-radius .46s var(--e-island),
@@ -208,22 +208,12 @@ html, body, #root {
   border-radius: 26px;
 }
 
-/* Liquid-glass refraction layer: an extra light backdrop blur pushed through
-   the SVG displacement filter defined in App.jsx — the wobbly refractive rim
-   from the liquid-glass reference. Absolutely positioned so it never becomes
-   a grid row; bar/panel sit above it. */
-.island::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
-  filter: url(#glass-distortion);
-}
-.island-bar, .island-panel { position: relative; z-index: 1; }
+/* The SVG displacement layer from the liquid-glass reference was removed:
+   its filter region is exactly the element's box, so the scale-200
+   displacement pulled from outside the region and left a clipped band along
+   the island's top edge (visible on hover repaints). On a near-opaque frosted
+   surface it was invisible anyway — the glass look here is carried by the
+   specular rim + outer shadow instead. */
 
 .island-bar {
   display: flex;
@@ -259,7 +249,7 @@ html, body, #root {
   border-radius: 10px;
   color: var(--t2);
   cursor: pointer;
-  transition: color .22s var(--e1), background .22s var(--e1), border-color .22s var(--e1), transform .4s var(--e-liquid);
+  transition: color .22s var(--e1), background .22s var(--e1), border-color .22s var(--e1), transform .7s var(--e-liquid);
 }
 .task-btn:hover { color: var(--t1); background: rgba(255,255,255,.12); transform: translateY(-1px); }
 .task-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--a-soft); }
@@ -283,8 +273,10 @@ html, body, #root {
 .task-btn.minimized { opacity: .55; }
 .task-btn.minimized .task-dot { background: transparent; box-shadow: inset 0 0 0 1px var(--t3); }
 
-.ui-layer[data-adaptive="bright"] .task-btn { background: rgba(255,255,255,.4); border-color: rgba(255,255,255,.55); }
-.ui-layer[data-adaptive="bright"] .task-btn:hover { color: #1f2937; background: rgba(255,255,255,.6); }
+/* The island surface is solid white in bright mode now — white-tinted chips
+   disappear on it, so these go to faint dark tints instead. */
+.ui-layer[data-adaptive="bright"] .task-btn { background: rgba(0,0,0,.04); border-color: rgba(0,0,0,.1); }
+.ui-layer[data-adaptive="bright"] .task-btn:hover { color: #1f2937; background: rgba(0,0,0,.08); }
 .ui-layer[data-adaptive="bright"] .task-btn.active { color: var(--a); border-color: var(--a-mid); }
 .ui-layer[data-adaptive="bright"] .task-btn.active .task-dot { background: var(--a); }
 
@@ -323,10 +315,10 @@ html, body, #root {
   border-radius: 14px;
   color: var(--t2);
   cursor: pointer;
-  transition: color .22s var(--e1), background .22s var(--e1), transform .5s var(--e-liquid), box-shadow .22s var(--e1);
+  transition: color .22s var(--e1), background .22s var(--e1), transform .7s var(--e-liquid), box-shadow .22s var(--e1);
 }
 .dock-btn svg { width: 19px; height: 19px; }
-.dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); transform: scale(1.12); }
+.dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); transform: scale(1.1); }
 .dock-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--a-soft); }
 .dock-btn.active {
   color: var(--a-light);
@@ -335,13 +327,13 @@ html, body, #root {
 }
 
 .ui-layer[data-theme="light"] .island,
-.ui-layer[data-adaptive="bright"] .island { background: rgba(255,255,255,.8); border-color: rgba(255,255,255,.85); box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.9), inset -1px -1px 1px 1px rgba(255,255,255,.6), 0 14px 36px rgba(0,0,0,.14); }
+.ui-layer[data-adaptive="bright"] .island { background: rgba(255,255,255,.97); border-color: rgba(255,255,255,.9); box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.5), inset -1px -1px 1px 1px rgba(255,255,255,.5), 0 6px 6px rgba(0,0,0,.2), 0 0 20px rgba(0,0,0,.1); }
 .ui-layer[data-theme="light"] .dock-btn:hover,
 .ui-layer[data-adaptive="bright"] .dock-btn:hover { color: #1f2937; background: rgba(255,255,255,.45); }
 /* Actual video brightness wins over the manual theme, same as #input-bar: a dark
    wallpaper forces --t1/--t2/--t3 light, so the island must stay dark glass or
    that light text lands on a white surface and disappears. */
-.ui-layer[data-adaptive="dim"] .island { background: rgba(20,22,28,.8); border-color: rgba(255,255,255,.16); box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.24), inset -1px -1px 1px 1px rgba(255,255,255,.16), 0 14px 44px rgba(0,0,0,.4); }
+.ui-layer[data-adaptive="dim"] .island { background: rgba(20,22,28,.97); border-color: rgba(255,255,255,.16); box-shadow: inset 2px 2px 1px 0 rgba(255,255,255,.24), inset -1px -1px 1px 1px rgba(255,255,255,.16), 0 6px 6px rgba(0,0,0,.2), 0 0 20px rgba(0,0,0,.1); }
 .ui-layer[data-adaptive="dim"] .dock-btn:hover { color: var(--t1); background: rgba(255,255,255,.1); }
 
 /* Active-state text follows the island's own surface, not the theme: --a-light
@@ -391,7 +383,7 @@ html, body, #root {
 }
 .search-input::placeholder { color: var(--t3); }
 .search-input:focus { border-color: var(--a-mid); box-shadow: 0 0 0 3px var(--a-soft); }
-.ui-layer[data-adaptive="bright"] .search-input { background: rgba(255,255,255,.5); border-color: rgba(255,255,255,.7); }
+.ui-layer[data-adaptive="bright"] .search-input { background: rgba(0,0,0,.04); border-color: rgba(0,0,0,.12); }
 
 .search-results {
   display: flex;
@@ -451,18 +443,18 @@ html, body, #root {
   gap: 10px;
   overflow-y: auto;
   overflow-x: hidden;
-  /* 64px top clears the island band (island bottom is at 66px from the window
-     top; this container starts at 14px) — live text never sits under the
-     island or inside the blur/fade zone below. */
-  padding: 64px 20px 10px;
+  /* 92px top starts live text below the blur/fade zone (this container's box
+     begins at the window's 14px, so 92px here = 106px from the window top,
+     just under the 66-110px dissolve band). */
+  padding: 92px 20px 10px;
   scroll-behavior: smooth;
   user-select: text;
   min-height: 0;
-  /* Fade content out through the island band — scrolled bubbles dissolve as
-     they pass under the island instead of hitting a hard clip line. Full
-     opacity from 64px down, so live message text is never dimmed. */
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.35) 32px, black 64px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.35) 32px, black 64px);
+  /* Scrolled bubbles are FULLY masked out above the island's bottom edge
+     (52px in this box = 66px window) and fade back in through the blur band
+     below it — nothing ever shows behind the island itself. */
+  mask-image: linear-gradient(to bottom, transparent 52px, rgba(0,0,0,0.55) 72px, black 92px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 52px, rgba(0,0,0,0.55) 72px, black 92px);
 }
 
 #messages { -ms-overflow-style: none; scrollbar-width: none; }
