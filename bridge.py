@@ -1001,6 +1001,21 @@ async def api_windows_focus(req: WindowRef):
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
+@app.post("/api/windows/close")
+async def api_windows_close(req: WindowRef):
+    """Graceful close — WM_CLOSE is the same as clicking the window's own X,
+    so apps still get their save-prompt instead of dying mid-write."""
+    def _close():
+        import win32gui, win32con
+        if not win32gui.IsWindow(req.hwnd):
+            return {"status": "error", "message": "window is gone"}
+        win32gui.PostMessage(req.hwnd, win32con.WM_CLOSE, 0, 0)
+        return {"status": "success"}
+    try:
+        return await asyncio.to_thread(_close)
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
 # Strip everything that could break out of the SQL string literal rather than
 # escaping it — the search box has no legitimate use for quotes.
 _SEARCH_SAFE = re.compile(r"[^A-Za-z0-9 ._+\-]")

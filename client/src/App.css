@@ -179,10 +179,15 @@ html, body, #root {
   transform: translateX(-50%);
   z-index: 6;
   /* Sized by the bar (which grows with the taskbar), never narrower than the
-     panel it opens into — so opening changes height only, never width. */
+     panel it opens into — so opening changes height only, never width. Hard
+     cap at 760px: past that the taskbar shrinks its tabs, then scrolls,
+     instead of the island swallowing the screen. */
   width: max-content;
   min-width: 340px;
-  max-width: min(74vw, 900px);
+  max-width: min(74vw, 760px);
+  /* Lets the width transition below actually animate to/from max-content
+     (Chromium 129+; older engines just snap like before). */
+  interpolate-size: allow-keywords;
   /* Row 2 goes 0fr -> 1fr: the one reliable way to animate to content height
      without hard-coding it (height:auto is not interpolable). */
   display: grid;
@@ -200,6 +205,7 @@ html, body, #root {
   transition:
     grid-template-rows .46s var(--e-island),
     border-radius .46s var(--e-island),
+    width .35s var(--e-island),
     background .3s var(--e1), border-color .3s var(--e1), box-shadow .3s var(--e1);
   animation: appFadeIn 0.7s ease backwards;
 }
@@ -232,13 +238,19 @@ html, body, #root {
   gap: 5px;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  /* Fill the bar's full 52px, not just the tabs' 34px: with overflow:hidden
-     an exactly-content-tall box slices off the top border of a tab the
-     moment its hover translateY(-1px) lifts it. Stretching leaves 9px of
-     headroom so the lift stays inside the clip box. */
+  /* Tabs shrink to their 76px floor first; past that the strip scrolls
+     horizontally (wheel — the onWheel handler maps deltaY to scrollLeft)
+     instead of the island growing wider. Scrollbar hidden: no room for one
+     inside a 52px bar. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  /* Fill the bar's full 52px, not just the tabs' 34px: an exactly
+     content-tall clip box slices off the top border of a tab the moment its
+     hover translateY(-1px) lifts it. Stretching leaves 9px of headroom. */
   align-self: stretch;
 }
+.island-tasks::-webkit-scrollbar { display: none; }
 .tasks-empty { font-family: 'DM Sans', sans-serif; font-size: 11.5px; color: var(--t3); white-space: nowrap; padding-left: 2px; }
 
 .task-btn {
@@ -246,7 +258,10 @@ html, body, #root {
   align-items: center;
   gap: 6px;
   max-width: 132px;
-  min-width: 0;
+  /* Floor before the strip starts scrolling — below this a title is
+     unreadable anyway. */
+  min-width: 76px;
+  flex-shrink: 1;
   height: 34px;
   padding: 0 10px;
   background: rgba(255,255,255,.06);
@@ -273,6 +288,27 @@ html, body, #root {
   background: var(--t3);
   transition: background .22s var(--e1), box-shadow .22s var(--e1);
 }
+/* Close X — zero width until the tab is hovered, then slides open like a
+   browser tab's close affordance. A span (the tab itself is already a
+   button); pointer events only, which is fine as the same window can be
+   closed from its own titlebar by keyboard users. */
+.task-close {
+  display: grid;
+  place-items: center;
+  width: 0;
+  height: 16px;
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+  color: var(--t3);
+  opacity: 0;
+  transition: width .18s var(--e1), opacity .18s var(--e1), color .18s var(--e1), background .18s var(--e1);
+}
+.task-close svg { width: 11px; height: 11px; flex-shrink: 0; }
+.task-btn:hover .task-close, .task-close:focus-visible { width: 16px; opacity: 1; }
+.task-close:hover { color: var(--t1); background: rgba(255,255,255,.22); }
+.ui-layer[data-adaptive="bright"] .task-close:hover { color: #1f2937; background: rgba(0,0,0,.12); }
+
 .task-btn.active { color: var(--t1); border-color: var(--a-mid); background: rgba(var(--o-mid), .16); }
 .task-btn.active .task-dot { background: var(--a-light); box-shadow: 0 0 6px var(--a-dim); }
 .task-btn.minimized { opacity: .55; }

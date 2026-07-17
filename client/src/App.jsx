@@ -27,6 +27,7 @@ const AGENT_CANCEL_URL = `${BRIDGE_BASE}/api/agent/cancel`
 // bridge, like the weather widget — deliberately NOT routed through the agent.
 const WINDOWS_URL = `${BRIDGE_BASE}/api/windows`
 const WINDOW_FOCUS_URL = `${BRIDGE_BASE}/api/windows/focus`
+const WINDOW_CLOSE_URL = `${BRIDGE_BASE}/api/windows/close`
 const SEARCH_URL = `${BRIDGE_BASE}/api/search`
 const SEARCH_OPEN_URL = `${BRIDGE_BASE}/api/search/open`
 
@@ -56,6 +57,7 @@ const ICONS = {
   app: <Svg><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></Svg>,
   file: <Svg><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /></Svg>,
   sliders: <Svg><line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" /><line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" /><line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" /><line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" /></Svg>,
+  close: <Svg><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></Svg>,
 }
 
 // Icon + label shown per WALLPAPERS index in the Control Center's wallpaper picker.
@@ -910,6 +912,19 @@ function App() {
     } catch { /* window vanished between poll and click — next poll drops it */ }
   }
 
+  const closeWindow = async (hwnd) => {
+    // Drop the tab immediately — the next /api/windows poll reconciles if the
+    // app refused to close (unsaved-changes prompt, etc.).
+    setTaskWindows(ws => ws.filter(w => w.hwnd !== hwnd))
+    try {
+      await fetch(WINDOW_CLOSE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hwnd }),
+      })
+    } catch { /* bridge down — poll will restore the tab */ }
+  }
+
   const openSearchHit = async (hit) => {
     if (!hit) return
     setIslandPanel(null)
@@ -937,9 +952,13 @@ function App() {
   // Closing first lets the existing open/close animation (already tuned) run
   // in both directions; the reopen waits for the content fade-out (.26s) so
   // the swap happens while the panel is invisible.
+  const swapTimerRef = useRef(null)
   const toggleIsland = (panel) => setIslandPanel(p => {
+    // A queued swap from a previous rapid click must not fire on top of this
+    // one — clear it unconditionally before deciding anything.
+    clearTimeout(swapTimerRef.current)
     if (p === panel) return null
-    if (p) { setTimeout(() => setIslandPanel(panel), 300); return null }
+    if (p) { swapTimerRef.current = setTimeout(() => setIslandPanel(panel), 300); return null }
     return panel
   })
 
@@ -1023,9 +1042,15 @@ function App() {
             <div className="dock-sep" />
 
             {/* Taskbar — open windows */}
-            <nav className="island-tasks" aria-label="Open windows">
+            <nav
+              className="island-tasks"
+              aria-label="Open windows"
+              // Vertical wheel scrolls the strip horizontally — there's no
+              // visible scrollbar to grab inside a 52px bar.
+              onWheel={(e) => { if (e.deltaY) e.currentTarget.scrollLeft += e.deltaY }}
+            >
               {taskWindows.length === 0 && <span className="tasks-empty">No open windows</span>}
-              {taskWindows.slice(0, 6).map(w => (
+              {taskWindows.map(w => (
                 <button
                   key={w.hwnd}
                   className={`task-btn${w.active ? ' active' : ''}${w.minimized ? ' minimized' : ''}`}
@@ -1034,6 +1059,15 @@ function App() {
                 >
                   <span className="task-dot" />
                   <span className="task-title">{w.title}</span>
+                  {/* span, not button: nested buttons are invalid HTML and the
+                      whole tab is already a button. */}
+                  <span
+                    className="task-close"
+                    role="button"
+                    aria-label={`Close ${w.title}`}
+                    title="Close window"
+                    onClick={(e) => { e.stopPropagation(); closeWindow(w.hwnd) }}
+                  >{ICONS.close}</span>
                 </button>
               ))}
             </nav>
