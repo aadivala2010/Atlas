@@ -1,5 +1,4 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { SplineScene } from './components/ui/splite'
 import './App.css'
 
 // Live-video wallpapers, toggled with /1../4 — files live in client/public/live-bg
@@ -53,7 +52,6 @@ const ICONS = {
   waterfall: <Svg><path d="M12 3c-4 5-7 8.5-7 12a7 7 0 0 0 14 0c0-3.5-3-7-7-12z" /></Svg>,
   mountain: <Svg><path d="M3 20 9 8l4 6 3-4 5 10z" /></Svg>,
   vortex: <Svg><circle cx="12" cy="12" r="3" /><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(-25 12 12)" /><ellipse cx="12" cy="12" rx="9" ry="3.5" transform="rotate(25 12 12)" /></Svg>,
-  mic: <Svg><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="23" /><line x1="8" y1="23" x2="16" y2="23" /></Svg>,
   search: <Svg><circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></Svg>,
   app: <Svg><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></Svg>,
   file: <Svg><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /></Svg>,
@@ -87,23 +85,6 @@ const SUGGESTION_POOL = [
   { icon: 'trash', label: 'Empty recycle bin', prompt: 'Empty the recycle bin' },
   { icon: 'lock', label: 'Lock my PC', prompt: 'Lock my computer' },
 ]
-
-// Voice mode: wake word, exit phrase, and VAD tuning. Alternates on ATLAS cover
-// whisper's common mishearings of the wake word.
-const WAKE_RE = /\bhey,?\s*(atlas|at\s?las|atlus|adlas)\b/i
-const EXIT_VOICE_RE = /\b(go\s+)?back\s+to\s+chat(\s+mode)?\b|\bexit\s+voice(\s+mode)?\b/i
-const SPEECH_RMS = 0.015       // getFloatTimeDomainData RMS threshold that counts as "talking"
-const ATTACK_SUSTAIN_MS = 150  // speech must hold this long from idle before a recording actually starts — filters out keyboard/mouse click transients, which the rAF loop now samples at full rate (backgroundThrottling:false) and would otherwise turn into a full recording+Whisper cycle per click
-const SILENCE_MS = 900         // trailing silence that ends an utterance — the biggest lever on perceived response latency; too low risks cutting off a mid-sentence pause
-const MAX_UTTERANCE_MS = 15000 // hard cap so a stuck-open mic can't record forever
-const BARGE_SUSTAIN_MS = 300   // speech must hold this long over Atlas's own TTS to count as a real interruption, not an echo blip
-const FOLLOWUP_MS = 8000       // Alexa/Siri-style follow-up window — no new utterance within this long after a reply (or after the wake word alone) and voice mode re-arms, requiring "hey Atlas" again. Keeps ambient conversation with other people from being sent as commands.
-// Follow-up utterances have no wake word to disambiguate them, so before running
-// one as a command, ask the model itself whether it was actually meant for
-// Atlas. Reuses the existing /api/llm proxy (same gemini-3.1-flash-lite) — no
-// new model, no new endpoint. The wake-word-prefixed utterance that opens voice
-// mode is unambiguous and skips this check.
-const DIRECTED_CHECK_PROMPT = 'You are a binary filter for a hands-free voice assistant named Atlas. The user is in a follow-up window after talking to Atlas: they may be continuing to address Atlas, or they may have turned to talk to someone else in the room. Given ONLY the transcript below, reply with exactly one word: YES if it reads as a command or question meant for Atlas, NO if it reads like conversation with another person. If genuinely ambiguous, answer YES.'
 
 // Fisher-Yates — a fresh order per app launch so even the groupings vary.
 const shuffled = (arr) => {
@@ -220,6 +201,12 @@ function App() {
   // taskbar draws on top of whatever strip it occupies — pad the interactive
   // layer clear of it so controls near an edge never end up under it.
   const [taskbarInsets, setTaskbarInsets] = useState({ top: 0, left: 0, right: 0, bottom: 0 })
+  // On battery the wallpaper video is by far the biggest power draw (1080p30
+  // decode + composite, forced alive even when covered). Freeze it on its
+  // current frame — a paused muted video costs nothing — and idle the
+  // brightness sampler. Resumes automatically on AC.
+  const [onBattery, setOnBattery] = useState(false)
+  const onBatteryRef = useRef(false)
   const searchInputRef = useRef(null)
   const genRef = useRef(0)             // bumped on /clear to invalidate in-flight turns
   const messagesEndRef = useRef(null)
@@ -227,25 +214,6 @@ function App() {
   const audioRef = useRef(null)
   const abortRef = useRef(null)
   const escTimerRef = useRef(null)
-
-  // Voice mode — hands-free "hey Atlas" wake word + barge-in. voiceMode is the
-  // only bit of state the UI renders (the mode switch); everything else is a
-  // ref so the VAD tick (runs every frame) never triggers a re-render.
-  const [voiceMode, setVoiceMode] = useState(false)
-  const micStreamRef = useRef(null)
-  const rafRef = useRef(null)
-  const recorderRef = useRef(null)
-  const chunksRef = useRef([])
-  const phaseRef = useRef('idle')
-  const voiceModeRef = useRef(false)
-  const turnIdRef = useRef(0)          // bumped on interruption/exit so stale STT/agent/TTS callbacks become no-ops
-  const voiceAbortRef = useRef(null)
-  const recordingStartRef = useRef(0)
-  const silenceStartRef = useRef(null)
-  const bargeStartRef = useRef(null)
-  const attackStartRef = useRef(null)
-  const followupTimerRef = useRef(null)
-  const justWokeRef = useRef(false)    // true for exactly the next utterance after a bare "hey Atlas" — skip the directed-at-Atlas classifier, it's unambiguous
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -255,12 +223,27 @@ function App() {
     inputRef.current?.focus()
   }, [])
 
+  // Track AC/battery from main, and pause/resume the wallpaper accordingly.
+  useEffect(() => {
+    if (!window.electronAPI?.getOnBattery) return
+    window.electronAPI.getOnBattery().then(setOnBattery)
+    return window.electronAPI.onPowerState(setOnBattery)
+  }, [])
+  useEffect(() => {
+    onBatteryRef.current = onBattery
+    const v = videoRef.current
+    if (v) {
+      if (onBattery) v.pause()
+      else v.play().catch(() => {})
+    }
+  }, [onBattery])
+
   // Wallpaper videos vary wildly in brightness — sample a downscaled frame
   // every 800ms and flip the header/chip/text contrast so it never washes
   // out against a bright sky or disappears into a dark scene. Only the
-  // left half / top ~60% is sampled since that's where the chat column's
-  // text actually sits (right column is the robot stage) — averaging the
-  // whole frame let a bright patch elsewhere mask a washed-out chat area.
+  // top ~60% is sampled since that's where the chat text actually sits —
+  // averaging the whole frame let a bright patch elsewhere mask a
+  // washed-out chat area.
   // Hysteresis (140 up / 115 down) avoids flicker right at the threshold.
   useEffect(() => {
     const canvas = document.createElement('canvas')
@@ -269,14 +252,14 @@ function App() {
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
     const id = setInterval(() => {
       const v = videoRef.current
-      if (!v || v.readyState < 2) return
+      if (!v || v.readyState < 2 || onBatteryRef.current) return // frozen frame on battery — keep last contrast
       try {
         ctx.drawImage(v, 0, 0, 16, 9)
         const { data } = ctx.getImageData(0, 0, 16, 9)
         let sum = 0, count = 0
         for (let y = 0; y < 9; y++) {
           if (y >= 6) continue // top ~60% of rows
-          for (let x = 0; x < 8; x++) { // left half of columns
+          for (let x = 0; x < 16; x++) { // full width — chat is centered now
             const i = (y * 16 + x) * 4
             sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]
             count++
@@ -308,6 +291,61 @@ function App() {
     return () => { cancelled = true; clearInterval(id) }
   }, [])
 
+  // ── Widget column (fills the old robot space) ───────────────────────────
+  // Everything here is battery-cheap by design: minute-cadence timers and
+  // event-driven listeners only — no per-second ticks, no animation loops.
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    let id
+    const arm = () => { id = setTimeout(() => { setNow(new Date()); arm() }, 60000 - (Date.now() % 60000)) }
+    arm()
+    return () => clearTimeout(id)
+  }, [])
+
+  // Battery widget — Chromium's battery API is push-based, zero polling.
+  const [battery, setBattery] = useState(null) // { level, charging } | null
+  useEffect(() => {
+    if (!navigator.getBattery) return
+    let bat, update
+    navigator.getBattery().then(b => {
+      bat = b
+      update = () => setBattery({ level: Math.round(b.level * 100), charging: b.charging })
+      update()
+      b.addEventListener('levelchange', update)
+      b.addEventListener('chargingchange', update)
+    })
+    return () => {
+      if (bat) { bat.removeEventListener('levelchange', update); bat.removeEventListener('chargingchange', update) }
+    }
+  }, [])
+
+  // Upcoming reminders from the bridge's existing reminder store.
+  const [reminders, setReminders] = useState([])
+  useEffect(() => {
+    let stopped = false
+    const load = async () => {
+      try {
+        const res = await fetch(`${BRIDGE_BASE}/api/reminders`)
+        if (!res.ok) return
+        const data = await res.json()
+        if (!stopped) setReminders(data.reminders || [])
+      } catch { /* bridge down — keep the last list */ }
+    }
+    load()
+    const id = setInterval(load, 60000)
+    return () => { stopped = true; clearInterval(id) }
+  }, [])
+
+  // "in 5m" / "in 2h" / "Tue 4:30 PM" — future-facing sibling of relTime below.
+  const fmtUntil = (ts) => {
+    const s = ts - Date.now() / 1000
+    if (s < 60) return 'now'
+    if (s < 3600) return `in ${Math.round(s / 60)}m`
+    if (s < 86400) return `in ${Math.round(s / 3600)}h`
+    const d = new Date(ts * 1000)
+    return d.toLocaleDateString([], { weekday: 'short' }) + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  }
+
   // Rotate the visible 4 suggestion pills while the empty state is showing, so
   // it isn't always the same four. Only runs when they're actually on screen.
   // The swap is done behind a fade — re-keying them in place would pop the old
@@ -338,9 +376,9 @@ function App() {
       } catch { /* bridge down — keep the last list rather than blanking the bar */ }
     }
     poll()
-    const id = setInterval(poll, 2000)
+    const id = setInterval(poll, onBattery ? 10000 : 2000)
     return () => { stopped = true; clearInterval(id) }
-  }, [])
+  }, [onBattery])
 
   // Search: debounced so a fast typist fires one indexed query, not one per key.
   useEffect(() => {
@@ -535,272 +573,19 @@ function App() {
     }
   }
 
-  // `force` lets voice mode speak even with the mute toggle off; `onEnded`
-  // lets voice mode know when to go back to listening.
-  const speakText = (text, opts = {}) => {
-    const { force = false, onEnded } = opts
-    if ((!voiceEnabled && !force) || !text) { onEnded?.(); return }
+  const speakText = (text) => {
+    if (!voiceEnabled || !text) return
     const clean = text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/\[.*?\]/g, '').replace(/[_*~`#>\-=\[\](){}|\\/]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1800)
-    if (!clean) { onEnded?.(); return }
+    if (!clean) return
     stopSpeaking()
     // Point <audio> straight at the streaming endpoint so playback starts on the
     // first chunk instead of waiting for a full fetch+blob download.
     const audio = new Audio(`${BRIDGE_BASE}/api/tts?text=${encodeURIComponent(clean)}`)
     audioRef.current = audio
-    audio.onended = () => { if (audioRef.current === audio) audioRef.current = null; onEnded?.() }
-    audio.onerror = () => { console.error('TTS playback failed'); if (audioRef.current === audio) audioRef.current = null; onEnded?.() }
-    audio.play().catch(e => { console.error('TTS failed:', e.message); onEnded?.() })
+    audio.onended = () => { if (audioRef.current === audio) audioRef.current = null }
+    audio.onerror = () => { console.error('TTS playback failed'); if (audioRef.current === audio) audioRef.current = null }
+    audio.play().catch(e => console.error('TTS failed:', e.message))
   }
-
-  // ── Voice mode ──────────────────────────────────────────────────────────
-  // Re-arms the wake word whenever voice mode goes quiet for FOLLOWUP_MS — an
-  // active recording (or a chat-mode idle, where voiceModeRef is false) clears
-  // it instead. Mirrors Alexa/Siri follow-up mode.
-  const setPhase = (p) => {
-    phaseRef.current = p
-    clearTimeout(followupTimerRef.current)
-    if (p === 'idle' && voiceModeRef.current) {
-      followupTimerRef.current = setTimeout(() => { if (voiceModeRef.current) exitVoiceMode() }, FOLLOWUP_MS)
-    }
-  }
-
-  const startRecorder = () => {
-    chunksRef.current = []
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : ''
-    const rec = new MediaRecorder(micStreamRef.current, mimeType ? { mimeType } : undefined)
-    rec.ondataavailable = (e) => { if (e.data.size) chunksRef.current.push(e.data) }
-    rec.start()
-    recorderRef.current = rec
-  }
-
-  // A fresh MediaRecorder per utterance — a single long-running recorder with
-  // a timeslice would hand back webm chunks that lack container headers after
-  // the first, which whisper can't decode.
-  const finalizeRecording = () => {
-    const rec = recorderRef.current
-    if (!rec) return
-    rec.onstop = () => { recorderRef.current = null; handleUtterance(new Blob(chunksRef.current, { type: 'audio/webm' })) }
-    rec.stop()
-  }
-
-  const discardRecorder = () => {
-    const rec = recorderRef.current
-    if (!rec) return
-    rec.onstop = () => { recorderRef.current = null }
-    rec.stop()
-  }
-
-  const exitVoiceMode = () => {
-    turnIdRef.current++
-    stopSpeaking()
-    voiceAbortRef.current?.abort()
-    voiceModeRef.current = false
-    justWokeRef.current = false
-    setVoiceMode(false)
-    setPhase('idle')
-  }
-
-  const toggleVoiceMode = () => {
-    if (voiceModeRef.current) { exitVoiceMode(); return }
-    stopSpeaking() // stop any chat-mode TTS before switching over
-    voiceModeRef.current = true
-    setVoiceMode(true)
-    setPhase('idle')
-  }
-
-  const runVoiceCommand = async (text, turn) => {
-    addMessage('user', text)
-    setPhase('thinking')
-    voiceAbortRef.current = new AbortController()
-    try {
-      const res = await fetch(AGENT_CHAT_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, channel: 'voice' }),
-        signal: voiceAbortRef.current.signal,
-      })
-      if (turnIdRef.current !== turn) return
-      if (!res.ok) throw new Error(`Error ${res.status}`)
-      const data = await res.json()
-      if (turnIdRef.current !== turn) return
-      setPendingAction(data.pending || null)
-      const reply = data.text || 'Done.'
-      addMessage('ai', reply)
-      setPhase('speaking')
-      speakText(reply, { force: true, onEnded: () => { if (turnIdRef.current === turn) setPhase('idle') } })
-    } catch (e) {
-      if (e.name === 'AbortError' || turnIdRef.current !== turn) return
-      addMessage('ai', 'Error: ' + e.message)
-      setPhase('idle')
-    }
-  }
-
-  // Fails open (treats as directed at Atlas) on any error — a dropped classifier
-  // call should degrade to old behavior, not silently eat a real command.
-  const classifyDirected = async (transcript) => {
-    try {
-      const res = await fetch(`${BRIDGE_BASE}/api/llm`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          system: DIRECTED_CHECK_PROMPT,
-          messages: [{ role: 'user', content: transcript }],
-          use_tools: false,
-          temperature: 0,
-          max_tokens: 5,
-        }),
-      })
-      const data = await res.json()
-      return !/^\s*no\b/i.test(data.message?.content || '')
-    } catch {
-      return true
-    }
-  }
-
-  // Runs after every captured utterance, in both chat mode (wake-word check
-  // only — nothing else is ever sent anywhere) and voice mode (real commands).
-  const handleUtterance = async (blob) => {
-    const turn = turnIdRef.current
-    setPhase('transcribing')
-    try {
-      const res = await fetch(`${BRIDGE_BASE}/api/stt`, { method: 'POST', body: blob })
-      if (turnIdRef.current !== turn) return
-      const { text } = await res.json()
-      const transcript = (text || '').trim()
-
-      if (!voiceModeRef.current) {
-        const m = WAKE_RE.exec(transcript)
-        if (!m) { setPhase('idle'); return }
-        voiceModeRef.current = true
-        setVoiceMode(true)
-        const rest = transcript.slice(m.index + m[0].length).replace(/^[,.\s]+/, '').trim()
-        if (!rest) { justWokeRef.current = true; setPhase('idle'); return }
-        await runVoiceCommand(rest, turn)
-        return
-      }
-
-      if (EXIT_VOICE_RE.test(transcript)) { exitVoiceMode(); return }
-      if (transcript.length < 2) { setPhase('idle'); return } // empty/noise — keep listening
-      const skipClassifier = justWokeRef.current
-      justWokeRef.current = false
-      const directed = skipClassifier || await classifyDirected(transcript)
-      if (turnIdRef.current !== turn) return
-      if (!directed) { setPhase('idle'); return } // sounded like it was meant for someone else — keep listening, don't run it
-      await runVoiceCommand(transcript, turn)
-    } catch {
-      if (turnIdRef.current === turn) setPhase('idle')
-    }
-  }
-
-  // One RMS check per animation frame — the whole state machine in one place:
-  // idle waits for speech to start a recording, recording waits for silence to
-  // end it, and speaking/thinking/transcribing watch for a sustained
-  // interruption (barge-in) over Atlas's own voice.
-  const vadStep = (rms, now) => {
-    const phase = phaseRef.current
-    if (phase === 'idle') {
-      if (rms > SPEECH_RMS) {
-        if (attackStartRef.current === null) attackStartRef.current = now
-        else if (now - attackStartRef.current >= ATTACK_SUSTAIN_MS) {
-          startRecorder()
-          recordingStartRef.current = attackStartRef.current
-          silenceStartRef.current = null
-          attackStartRef.current = null
-          setPhase('recording')
-        }
-      } else {
-        attackStartRef.current = null
-      }
-      return
-    }
-    if (phase === 'recording') {
-      if (rms > SPEECH_RMS) silenceStartRef.current = null
-      else if (silenceStartRef.current === null) silenceStartRef.current = now
-      const elapsed = now - recordingStartRef.current
-      const silent = silenceStartRef.current !== null && (now - silenceStartRef.current >= SILENCE_MS)
-      if (silent || elapsed >= MAX_UTTERANCE_MS) finalizeRecording()
-      return
-    }
-    // speaking / thinking / transcribing
-    if (rms > SPEECH_RMS) {
-      if (!recorderRef.current) {
-        bargeStartRef.current = now
-        startRecorder()
-      } else if (now - bargeStartRef.current >= BARGE_SUSTAIN_MS) {
-        turnIdRef.current++
-        stopSpeaking()
-        voiceAbortRef.current?.abort()
-        recordingStartRef.current = bargeStartRef.current
-        silenceStartRef.current = null
-        setPhase('recording')
-      }
-    } else if (recorderRef.current) {
-      discardRecorder() // speech didn't sustain 300ms — false alarm, not a real interruption
-    }
-  }
-
-  // Always-on mic (per Aadi's call: wake word must work from chat mode too,
-  // not just once voice mode is already on) + energy-based VAD. Echo
-  // cancellation is required so Atlas's own TTS coming out of the speakers
-  // can't wake or interrupt itself.
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        })
-        if (cancelled) { stream.getTracks().forEach(t => t.stop()); return }
-        micStreamRef.current = stream
-        const ctx = new (window.AudioContext || window.webkitAudioContext)()
-        if (ctx.state === 'suspended') ctx.resume()
-        const analyser = ctx.createAnalyser()
-        analyser.fftSize = 1024
-        ctx.createMediaStreamSource(stream).connect(analyser)
-        const buf = new Float32Array(analyser.fftSize)
-        const tick = () => {
-          if (cancelled) return
-          analyser.getFloatTimeDomainData(buf)
-          let sumSq = 0
-          for (let i = 0; i < buf.length; i++) sumSq += buf[i] * buf[i]
-          vadStep(Math.sqrt(sumSq / buf.length), performance.now())
-          rafRef.current = requestAnimationFrame(tick)
-        }
-        tick()
-      } catch (e) {
-        console.error('Mic access failed — wake word and voice mode are unavailable:', e.message)
-      }
-    })()
-    return () => {
-      cancelled = true
-      if (rafRef.current) cancelAnimationFrame(rafRef.current)
-      micStreamRef.current?.getTracks().forEach(t => t.stop())
-    }
-  }, [])
-
-  // Shift+Tab+V toggle — in-app only (works whenever Atlas is focused, which
-  // it is whenever you're looking at it to use voice mode anyway).
-  useEffect(() => {
-    const held = new Set()
-    const onKeyDown = (e) => {
-      held.add(e.key)
-      if (e.key === 'Tab' && held.has('Shift')) e.preventDefault() // don't let focus jump mid-chord
-      if ((e.key === 'v' || e.key === 'V') && held.has('Shift') && held.has('Tab')) {
-        e.preventDefault()
-        toggleVoiceMode()
-      }
-    }
-    const onKeyUp = (e) => held.delete(e.key)
-    const onBlur = () => held.clear() // missed keyups otherwise leave stale keys held
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('blur', onBlur)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-      window.removeEventListener('blur', onBlur)
-    }
-  }, [])
 
   const callBridge = async (action, data) => {
     try {
@@ -1073,7 +858,7 @@ function App() {
     let lastTime = -1
     const id = setInterval(() => {
       const v = videoRef.current
-      if (!v) return
+      if (!v || onBatteryRef.current) return // paused on purpose — don't revive
       if (v.error) { v.load(); v.play().catch(() => {}); lastTime = -1; return }
       if (v.paused || v.ended) {
         v.play().catch(() => {})
@@ -1094,7 +879,7 @@ function App() {
 
 
   return (
-    <div className={`app-shell${voiceMode ? ' voice-mode' : ''}`}>
+    <div className="app-shell">
       <div className="bg-layer">
         {prevWallpaper !== null && (
           <video
@@ -1110,7 +895,9 @@ function App() {
           className={`bg-video${bgReady ? ' ready' : ''}`}
           src={`${import.meta.env.BASE_URL}live-bg/${WALLPAPERS[wallpaper]}`}
           autoPlay loop muted playsInline
-          onLoadedData={() => setBgReady(true)}
+          // On battery, freeze on the first decoded frame (autoplay would
+          // otherwise restart a freshly-mounted video regardless of power).
+          onLoadedData={(e) => { setBgReady(true); if (onBatteryRef.current) e.currentTarget.pause() }}
           // Belt-and-suspenders: the native `loop` attribute has been
           // observed not restarting these files in Electron's Chromium —
           // 'ended' never fires at all for a video actually honoring loop,
@@ -1119,7 +906,7 @@ function App() {
           // Nothing in the app ever pauses the wallpaper on purpose, so any
           // pause (power throttling, occlusion, sleep) is unwanted — resume
           // instantly instead of waiting for the 3s watchdog tick.
-          onPause={(e) => { e.currentTarget.play().catch(() => {}) }}
+          onPause={(e) => { if (!onBatteryRef.current) e.currentTarget.play().catch(() => {}) }}
         />
       </div>
 
@@ -1142,13 +929,6 @@ function App() {
           <div className="island-bar">
             {/* Controls */}
             <nav className="island-group" aria-label="Atlas controls">
-              <button
-                className={`dock-btn ${voiceMode ? 'active' : ''}`}
-                onClick={toggleVoiceMode}
-                title={voiceMode ? 'Exit voice mode (Shift+Tab+V)' : 'Voice mode (Shift+Tab+V)'}
-                aria-label={voiceMode ? 'Exit voice mode' : 'Enter voice mode'}
-                aria-pressed={voiceMode}
-              >{ICONS.mic}</button>
               <button
                 className={`dock-btn ${voiceEnabled ? 'active' : ''}`}
                 onClick={toggleVoice}
@@ -1415,15 +1195,41 @@ function App() {
             </div>
           </div>
 
-          {/* Right: Robot — oversized stage that overflows so it's never clipped */}
-          <div id="robot-column">
-            <div className="robot-stage">
-              <SplineScene
-                scene="https://prod.spline.design/kZDDjO5HuC9GJUM2/scene.splinecode"
-                style={{ width: '100%', height: '100%' }}
-              />
+          {/* Right: glanceable widgets — static DOM in the old robot column.
+              Minute-cadence updates only, so this stays battery-free. */}
+          <aside id="widget-column">
+            <div className="widget-card clock-card">
+              <div className="clock-time">{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>
+              <div className="clock-date">{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</div>
             </div>
-          </div>
+
+            <div className="widget-card wx-card">
+              <div className="wx-icon">{weather && !weather.error ? WX[weather.icon] : WX.cloudy}</div>
+              <div>
+                <div className="wx-temp">{weather && !weather.error ? `${weather.tempF}°` : '--'}</div>
+                <div className="wx-label">{weather && !weather.error ? weather.label : 'Weather unavailable'}</div>
+              </div>
+            </div>
+
+            {battery && (
+              <div className="widget-card batt-card">
+                <div className="batt-track"><div className="batt-fill" style={{ width: `${battery.level}%` }} /></div>
+                <span className="batt-pct">{battery.charging ? '⚡ ' : ''}{battery.level}%</span>
+              </div>
+            )}
+
+            <div className="widget-card rem-card">
+              <div className="widget-title">Up next</div>
+              {reminders.length === 0
+                ? <div className="rem-empty">Nothing scheduled — ask Atlas to remind you of something.</div>
+                : reminders.slice(0, 5).map(r => (
+                  <div key={r.id} className="rem-row">
+                    <span className="rem-msg">{r.message}</span>
+                    <span className="rem-when">{fmtUntil(r.fire_at)}</span>
+                  </div>
+                ))}
+            </div>
+          </aside>
         </div>
       </div>
     </div>

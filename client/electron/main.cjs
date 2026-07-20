@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, screen, shell, session } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, screen, shell, powerMonitor } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const http = require('http')
@@ -212,12 +212,6 @@ function startPhoneServer(projectRoot) {
 async function createWallpaperWindow() {
   const bounds = getDesktopBounds()
 
-  // Voice mode's always-on mic (App.jsx) needs this granted, not prompted —
-  // there's no title bar to show Chromium's permission bubble against.
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(permission === 'media')
-  })
-
   mainWindow = new BrowserWindow({
     ...bounds,
     frame: false,
@@ -230,10 +224,10 @@ async function createWallpaperWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      // Voice mode's wake-word VAD runs on requestAnimationFrame — without
-      // this, Chromium throttles rAF to ~1fps whenever another window covers
-      // this one, which is the normal case for a desktop-wallpaper window.
-      // At that rate "hey Atlas" falls between frames and never registers.
+      // Without this, Chromium throttles timers to ~1/sec (and eventually
+      // ~1/min) whenever another window covers this one — the normal case
+      // for a desktop-wallpaper window. The wallpaper watchdog and the
+      // proactive/notification polls all run on timers.
       backgroundThrottling: false,
     },
   })
@@ -300,6 +294,15 @@ async function createWallpaperWindow() {
 
 ipcMain.handle('get-taskbar-insets', () => getTaskbarInsets())
 
+// Battery awareness: the renderer freezes the wallpaper video (the single
+// biggest power draw) and slows its polls while on battery.
+ipcMain.handle('get-on-battery', () => powerMonitor.isOnBatteryPower())
+function sendPowerState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('power-state', powerMonitor.isOnBatteryPower())
+  }
+}
+
 // Re-fit to the desktop whenever monitors are connected/disconnected —
 // bounds are otherwise frozen at launch-time display config (e.g. zoomed-looking
 // content if a monitor that was present at launch gets unplugged later).
@@ -323,8 +326,9 @@ if (!gotLock) {
   app.quit()
 } else {
   // Windows can mark this window occluded (and Chromium throttles its
-  // rAF loop, which voice mode's wake-word VAD runs on) even after
-  // backgroundThrottling:false below — this is the known upstream gap.
+  // rendering and timers) even after backgroundThrottling:false below —
+  // this is the known upstream gap, and an occluded-marked wallpaper
+  // window stops painting while still visibly the desktop background.
   // Belt-and-suspenders: disable native occlusion detection outright.
   app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 
@@ -349,6 +353,8 @@ if (!gotLock) {
     screen.on('display-added', refitBounds)
     screen.on('display-removed', refitBounds)
     screen.on('display-metrics-changed', refitBounds)
+    powerMonitor.on('on-battery', sendPowerState)
+    powerMonitor.on('on-ac', sendPowerState)
 
     await waitForBridge()
     await createWallpaperWindow()

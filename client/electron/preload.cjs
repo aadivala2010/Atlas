@@ -8,4 +8,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('taskbar-insets', listener)
     return () => ipcRenderer.removeListener('taskbar-insets', listener)
   },
+  getOnBattery: () => ipcRenderer.invoke('get-on-battery'),
+  onPowerState: (cb) => {
+    const listener = (_e, onBattery) => cb(onBattery)
+    ipcRenderer.on('power-state', listener)
+    return () => ipcRenderer.removeListener('power-state', listener)
+  },
 })

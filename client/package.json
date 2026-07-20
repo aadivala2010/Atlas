@@ -14,8 +14,6 @@
     "electron:installer": "vite build && electron-builder"
   },
   "dependencies": {
-    "@splinetool/react-spline": "^4.1.0",
-    "@splinetool/runtime": "^1.12.98",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"
   },
@@ -44,8 +42,12 @@
     ],
     "win": {
       "target": [
-        { "target": "dir" },
-        { "target": "nsis" }
+        {
+          "target": "dir"
+        },
+        {
+          "target": "nsis"
+        }
       ],
       "sign": null,
       "signingHashAlgorithms": null
