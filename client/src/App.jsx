@@ -243,38 +243,45 @@ function App() {
   }, [onBattery])
 
   // Wallpaper videos vary wildly in brightness — sample a downscaled frame
-  // every 800ms and flip the header/chip/text contrast so it never washes
-  // out against a bright sky or disappears into a dark scene. Only the
-  // top ~60% is sampled since that's where the chat text actually sits —
-  // averaging the whole frame let a bright patch elsewhere mask a
-  // washed-out chat area.
+  // and flip the header/chip/text contrast so it never washes out against a
+  // bright sky or disappears into a dark scene. Only the top ~60% is sampled
+  // since that's where the chat text actually sits — averaging the whole
+  // frame let a bright patch elsewhere mask a washed-out chat area.
   // Hysteresis (140 up / 115 down) avoids flicker right at the threshold.
-  useEffect(() => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 16
-    canvas.height = 9
+  const sampleBgRef = useRef(null)
+  const sampleBg = useCallback(() => {
+    const v = videoRef.current
+    if (!v || v.readyState < 2) return
+    const canvas = sampleBgRef.current ??= Object.assign(document.createElement('canvas'), { width: 16, height: 9 })
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    const id = setInterval(() => {
-      const v = videoRef.current
-      if (!v || v.readyState < 2 || onBatteryRef.current) return // frozen frame on battery — keep last contrast
-      try {
-        ctx.drawImage(v, 0, 0, 16, 9)
-        const { data } = ctx.getImageData(0, 0, 16, 9)
-        let sum = 0, count = 0
-        for (let y = 0; y < 9; y++) {
-          if (y >= 6) continue // top ~60% of rows
-          for (let x = 0; x < 16; x++) { // full width — chat is centered now
-            const i = (y * 16 + x) * 4
-            sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]
-            count++
-          }
+    try {
+      ctx.drawImage(v, 0, 0, 16, 9)
+      const { data } = ctx.getImageData(0, 0, 16, 9)
+      let sum = 0, count = 0
+      for (let y = 0; y < 6; y++) {        // top ~60% of rows
+        for (let x = 0; x < 16; x++) {
+          const i = (y * 16 + x) * 4
+          sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]
+          count++
         }
-        const avg = sum / count
-        setBgBright(prev => avg > (prev ? 115 : 140))
-      } catch { /* frame not ready yet */ }
-    }, 800)
-    return () => clearInterval(id)
+      }
+      const avg = sum / count
+      setBgBright(prev => avg > (prev ? 115 : 140))
+    } catch { /* frame not ready yet */ }
   }, [])
+  // On AC, poll every 800ms as the video plays. On battery the wallpaper is a
+  // frozen still, so polling would just re-read the same pixels — sample it
+  // once here instead (this effect re-runs on wallpaper/battery change, which
+  // is the only time the frozen frame's brightness can differ). Without this
+  // one-shot, entering battery on a dark start left auto-contrast stuck dark.
+  useEffect(() => {
+    if (!onBattery) {
+      const id = setInterval(sampleBg, 800)
+      return () => clearInterval(id)
+    }
+    const id = setTimeout(sampleBg, 120) // let the frozen frame paint first
+    return () => clearTimeout(id)
+  }, [onBattery, wallpaper, bgReady, sampleBg])
 
   // Weather for the top-right widget. Refreshes every 15 min; failures degrade
   // to an "unavailable" state rather than throwing.
