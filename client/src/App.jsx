@@ -231,11 +231,15 @@ function App() {
   }, [])
   useEffect(() => {
     onBatteryRef.current = onBattery
-    const v = videoRef.current
-    if (v) {
+    // Pause EVERY wallpaper video on battery, not just the current one. The
+    // crossfade 'prev' element autoplays and, left running, keeps a second
+    // full-screen decoder alive on battery — the exact draw this freeze exists
+    // to kill. querySelectorAll covers current + prev without threading a ref
+    // through the crossfade layer.
+    document.querySelectorAll('video.bg-video').forEach(v => {
       if (onBattery) v.pause()
       else v.play().catch(() => {})
-    }
+    })
   }, [onBattery])
 
   // Wallpaper videos vary wildly in brightness — sample a downscaled frame
@@ -290,61 +294,6 @@ function App() {
     const id = setInterval(load, 15 * 60 * 1000)
     return () => { cancelled = true; clearInterval(id) }
   }, [])
-
-  // ── Widget column (fills the old robot space) ───────────────────────────
-  // Everything here is battery-cheap by design: minute-cadence timers and
-  // event-driven listeners only — no per-second ticks, no animation loops.
-  const [now, setNow] = useState(() => new Date())
-  useEffect(() => {
-    let id
-    const arm = () => { id = setTimeout(() => { setNow(new Date()); arm() }, 60000 - (Date.now() % 60000)) }
-    arm()
-    return () => clearTimeout(id)
-  }, [])
-
-  // Battery widget — Chromium's battery API is push-based, zero polling.
-  const [battery, setBattery] = useState(null) // { level, charging } | null
-  useEffect(() => {
-    if (!navigator.getBattery) return
-    let bat, update
-    navigator.getBattery().then(b => {
-      bat = b
-      update = () => setBattery({ level: Math.round(b.level * 100), charging: b.charging })
-      update()
-      b.addEventListener('levelchange', update)
-      b.addEventListener('chargingchange', update)
-    })
-    return () => {
-      if (bat) { bat.removeEventListener('levelchange', update); bat.removeEventListener('chargingchange', update) }
-    }
-  }, [])
-
-  // Upcoming reminders from the bridge's existing reminder store.
-  const [reminders, setReminders] = useState([])
-  useEffect(() => {
-    let stopped = false
-    const load = async () => {
-      try {
-        const res = await fetch(`${BRIDGE_BASE}/api/reminders`)
-        if (!res.ok) return
-        const data = await res.json()
-        if (!stopped) setReminders(data.reminders || [])
-      } catch { /* bridge down — keep the last list */ }
-    }
-    load()
-    const id = setInterval(load, 60000)
-    return () => { stopped = true; clearInterval(id) }
-  }, [])
-
-  // "in 5m" / "in 2h" / "Tue 4:30 PM" — future-facing sibling of relTime below.
-  const fmtUntil = (ts) => {
-    const s = ts - Date.now() / 1000
-    if (s < 60) return 'now'
-    if (s < 3600) return `in ${Math.round(s / 60)}m`
-    if (s < 86400) return `in ${Math.round(s / 3600)}h`
-    const d = new Date(ts * 1000)
-    return d.toLocaleDateString([], { weekday: 'short' }) + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  }
 
   // Rotate the visible 4 suggestion pills while the empty state is showing, so
   // it isn't always the same four. Only runs when they're actually on screen.
@@ -887,6 +836,9 @@ function App() {
             className="bg-video prev"
             src={`${import.meta.env.BASE_URL}live-bg/${WALLPAPERS[prevWallpaper]}`}
             autoPlay loop muted playsInline
+            // A crossfade started on battery would autoplay this second decoder;
+            // freeze it on its first frame like the main one does.
+            onLoadedData={(e) => { if (onBatteryRef.current) e.currentTarget.pause() }}
           />
         )}
         <video
@@ -1194,42 +1146,6 @@ function App() {
               </div>
             </div>
           </div>
-
-          {/* Right: glanceable widgets — static DOM in the old robot column.
-              Minute-cadence updates only, so this stays battery-free. */}
-          <aside id="widget-column">
-            <div className="widget-card clock-card">
-              <div className="clock-time">{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>
-              <div className="clock-date">{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</div>
-            </div>
-
-            <div className="widget-card wx-card">
-              <div className="wx-icon">{weather && !weather.error ? WX[weather.icon] : WX.cloudy}</div>
-              <div>
-                <div className="wx-temp">{weather && !weather.error ? `${weather.tempF}°` : '--'}</div>
-                <div className="wx-label">{weather && !weather.error ? weather.label : 'Weather unavailable'}</div>
-              </div>
-            </div>
-
-            {battery && (
-              <div className="widget-card batt-card">
-                <div className="batt-track"><div className="batt-fill" style={{ width: `${battery.level}%` }} /></div>
-                <span className="batt-pct">{battery.charging ? '⚡ ' : ''}{battery.level}%</span>
-              </div>
-            )}
-
-            <div className="widget-card rem-card">
-              <div className="widget-title">Up next</div>
-              {reminders.length === 0
-                ? <div className="rem-empty">Nothing scheduled — ask Atlas to remind you of something.</div>
-                : reminders.slice(0, 5).map(r => (
-                  <div key={r.id} className="rem-row">
-                    <span className="rem-msg">{r.message}</span>
-                    <span className="rem-when">{fmtUntil(r.fire_at)}</span>
-                  </div>
-                ))}
-            </div>
-          </aside>
         </div>
       </div>
     </div>

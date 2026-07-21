@@ -112,12 +112,15 @@ html, body, #root {
   flex-direction: column;
 }
 
-/* ─── MAIN: centered chat + widget rail on the right ─── */
+/* ─── MAIN: Vision Deck — chat slab + widget deck as glass panes in 3D ───
+   One shared perspective on the row; each column is a pane rotated a few
+   degrees like a curved multi-monitor rig (outer edges nearer the viewer,
+   inner edges receding). Depth is sold entirely by static cues — tilt,
+   shadow softness, rim light — no animation loops. */
 #main {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  justify-items: center;
+  grid-template-columns: 50% 50%;
   min-height: 0;
   overflow: hidden;
 }
@@ -131,6 +134,8 @@ html, body, #root {
 /* ─── CHAT COLUMN ─── */
 /* Full-bleed, no panel frame. Content runs up to the island's own top edge
    (14px) and fades out there — that line is the top of the world. */
+/* The hero slab: smoked glass floating clear of every screen edge, left edge
+   leaning toward the viewer (+2.5deg), right edge receding toward the deck. */
 #chat-column {
   display: flex;
   flex-direction: column;
@@ -138,7 +143,6 @@ html, body, #root {
   overflow: hidden;
   padding: 14px 0 0;
   width: 100%;
-  max-width: 900px; /* keep bubbles readable now that the robot column is gone */
   animation: appFadeIn 0.7s ease backwards;
 }
 
@@ -814,76 +818,6 @@ html, body, #root {
 }
 
 #send-btn:disabled { opacity: .25; transform: none; box-shadow: none; }
-
-/* ─── WIDGET COLUMN (old robot space) ───
-   Same liquid-glass surface as the island, but translucent enough that the
-   live wallpaper stays the star. Static DOM only — nothing here animates. */
-#widget-column {
-  width: 100%;
-  padding: 92px 28px 92px 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 14px;
-  min-height: 0;
-  overflow: hidden;
-  animation: appFadeIn 0.7s ease backwards;
-}
-
-.widget-card {
-  border-radius: 22px;
-  padding: 18px 22px;
-  background: rgba(20,22,28,.52);
-  border: 1px solid rgba(255,255,255,.14);
-  backdrop-filter: blur(44px) saturate(180%);
-  -webkit-backdrop-filter: blur(44px) saturate(180%);
-  box-shadow: inset 1px 1px 1px 0 rgba(255,255,255,.18), 0 6px 18px rgba(0,0,0,.18);
-  color: var(--t1);
-}
-.ui-layer[data-adaptive="bright"] .widget-card {
-  background: rgba(255,255,255,.6);
-  border-color: rgba(255,255,255,.75);
-  box-shadow: inset 1px 1px 1px 0 rgba(255,255,255,.6), 0 6px 18px rgba(0,0,0,.12);
-}
-
-.clock-time { font-size: 54px; font-weight: 600; letter-spacing: -1.5px; line-height: 1.05; }
-.clock-date { margin-top: 6px; font-size: 14px; color: var(--t2); }
-
-.wx-card { display: flex; align-items: center; gap: 16px; }
-.wx-icon svg { width: 44px; height: 44px; display: block; }
-.wx-temp { font-size: 32px; font-weight: 600; line-height: 1.1; }
-.wx-label { font-size: 13px; color: var(--t2); }
-
-.batt-card { display: flex; align-items: center; gap: 12px; }
-.batt-track {
-  flex: 1;
-  height: 8px;
-  border-radius: 4px;
-  background: rgba(127,127,127,.25);
-  overflow: hidden;
-}
-.batt-fill { height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--a-mid), var(--a-light)); }
-.batt-pct { font-size: 13px; font-weight: 600; color: var(--t2); white-space: nowrap; }
-
-.widget-title {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: .12em;
-  text-transform: uppercase;
-  color: var(--t3);
-  margin-bottom: 10px;
-}
-.rem-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-  padding: 5px 0;
-  font-size: 13.5px;
-}
-.rem-msg { color: var(--t1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rem-when { color: var(--t3); white-space: nowrap; font-size: 12.5px; }
-.rem-empty { font-size: 13px; color: var(--t3); }
 
 /* ─── EMPTY-STATE SUGGESTION CHIPS ─── */
 .suggestions {
